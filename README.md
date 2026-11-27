@@ -240,4 +240,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-Made by [metiu.xyz](https://metiu.xyz/)
+Created by [Mattia Cibin (Metiu)](https://metiu.xyz/) — independent developer from Italy.
