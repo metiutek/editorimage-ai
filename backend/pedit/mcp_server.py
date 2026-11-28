@@ -19,6 +19,7 @@ import functools
 import inspect
 import io
 import json
+import math
 import sys
 import time as _time
 from pathlib import Path
@@ -30,7 +31,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
-from . import __version__, ai, analyze, cloud, comfy, presets, render, segnalazioni
+from . import __version__, ai, analyze, cloud, comfy, memoria, presets, render, segnalazioni, web
+from . import domande as domande_mod
 from . import effects as fx
 from .model import BLEND_MODES
 from .store import PRESETS, EditError, Store
@@ -86,10 +88,48 @@ misura prima di correggere, non correggere "a occhio" una foto gia' bruciata.
    mask_stroke per dipingere una maschera (hide/reveal, anche per rifinire uno
    scontorno), paint_stroke(source=[x,y]) e' il timbro clone (heal=true il
    pennello correttivo).
+7. Pixel art: add_pixel_layer crea una griglia di celle (rows + palette la
+   disegnano subito, source=<livello> ricava la pixel art da una foto).
+   pixel_draw incolla ASCII art (un carattere = una cella, "." vuota),
+   pixel_paint colora celle, linee, rettangoli, ellissi, secchiello (flood) e
+   sostituisce un colore; coordinate in CELLE, non in pixel. pixel_read rilegge
+   la griglia come testo: usala per controllare, invece di indovinare dai
+   pixel. preview(layer=<pixel>, grid=true) mostra le celle numerate.
+   Pixel art vera: pochi colori (una tavolozza di 4-16), contorni scuri di una
+   cella, niente sfumature; set_pixels(palette=...) ricolora tutto in un colpo.
+8. Il web. Serve una foto che non c'e'? search_images la cerca (licenze
+   libere, con provini numerati da guardare), add_image(url=..., credit=...)
+   la scarica in un livello: riporta all'utente licenza e autore. Non sai
+   com'e' fatta una cosa (un logo, un luogo, un colore di marca, un oggetto)?
+   web_search prima di inventare, read_webpage per leggere una pagina e
+   prenderne le immagini. Preferisci immagini con licenza libera; per le
+   altre di' all'utente che i diritti vanno verificati.
 
 ECONOMIA. Ogni chiamata rilegge tutto il contesto. batch applica una lista di
 modifiche in un colpo solo (un undo), e con look=true restituisce anche
 l'anteprima. project_info solo se non conosci lo stato.
+
+VERSIONI. Prima di una strada diversa (un altro look, un altro ritaglio, un
+fotomontaggio alternativo) salva quella attuale con snapshot: undo torna
+indietro, una versione si tiene. compare_versions dice cosa cambia (livelli e
+pixel), restore_snapshot riporta indietro (si annulla con undo).
+
+LOOK PERSONALI. Se l'utente vuole riusare una correzione ("il mio look",
+"come l'ultima volta"), create_look la salva con un nome (dai filtri di un
+livello o da una lista): compare in list_looks e si applica con apply_look in
+ogni documento.
+
+SCELTE DELL'UTENTE. Per cio' che spetta a lui (look, ritaglio, formato, quale
+versione tenere) ask_user gli mostra domande con opzioni nell'editor e aspetta
+la risposta; senza editor aperto chiedi nella conversazione.
+
+MEMORIA FRA I DOCUMENTI. project_create e project_open restituiscono "memoria":
+preferenze e scelte di chi ritocca, valide in ogni documento. Seguile se la
+richiesta non dice altro. Quando l'utente esprime una preferenza che vale oltre
+questa immagine ("le mie miniature sono sempre 1280x720", "font del marchio
+Inter", "niente look vintage"), salvala con remember, breve e concreta, senza
+chiedere. Una preferenza smentita va tolta con forget; memory la legge intera.
+Non salvare cio' che riguarda solo il documento aperto.
 
 Non esportare mai di tua iniziativa: export_image solo se l'utente lo chiede.
 Se l'utente vuole vedere o correggere a mano, open_ui apre l'editor sullo
@@ -150,7 +190,10 @@ def _snello(schema: Any) -> Any:
 STRUMENTI: dict[str, Any] = {}
 # strumenti che non hanno senso dentro batch (anteprime, export, interfaccia)
 _FUORI_BATCH = {"batch", "preview", "export_image", "open_ui", "close_ui", "undo", "redo",
-                "project_create", "project_open", "report_issue", "ai_status", "ai_services", "describe_image"}
+                "project_create", "project_open", "report_issue", "ai_status", "ai_services", "describe_image",
+                "search_images", "web_search", "read_webpage", "ask_user", "remember", "forget", "memory",
+                "snapshot", "snapshots", "restore_snapshot", "delete_snapshot", "compare_versions",
+                "create_look", "delete_look", "system_info"}
 
 _CTX: contextvars.ContextVar[Context | None] = contextvars.ContextVar("pedit_ctx", default=None)
 BATTITO_S = 15.0
@@ -236,10 +279,10 @@ def _ospite() -> Store | None:
     return None
 
 
-def _ui_attach(s: Store) -> None:
+def _ui_attach(s: Store, origine: str | None = None) -> None:
     api = sys.modules.get("pedit.api")
     if api is not None and (api.background_info() or api.MCP_ATTIVO) and api.S.store is not s:
-        api.attach(s)
+        api.attach(s, origine=origine)
 
 
 def _store(project: str | None = None) -> Store:
@@ -262,6 +305,38 @@ def _png(img: PILImage.Image) -> Image:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "PNG", optimize=False)
     return Image(data=buf.getvalue(), format="png")
+
+
+def _griglia_celle(img: PILImage.Image, ly, k: float, box: list[float] | None = None) -> PILImage.Image:
+    """Le celle di un livello pixel, numerate in celle: per scrivere coordinate giuste."""
+    img = img.convert("RGB")
+    d = ImageDraw.Draw(img)
+    px = ly.pixels
+    passo = px.cell * ly.scale * k
+    x0, y0 = (box[0], box[1]) if box else (0, 0)
+    ox, oy = (ly.x - x0) * k, (ly.y - y0) * k
+    ogni = max(1, int(math.ceil(18 / max(passo, 1e-6))))
+    etichetta = 5 if ogni <= 5 else 10 * int(math.ceil(ogni / 10))
+    for i in range(px.width + 1):
+        if passo >= 4 or i % ogni == 0:
+            X = ox + i * passo
+            forte = i % etichetta == 0 or i == px.width
+            d.line([(X, oy), (X, oy + px.height * passo)], fill=(255, 0, 255) if forte else (110, 110, 110), width=1)
+            if forte and i < px.width:
+                ty = max(0, oy - 12)
+                d.rectangle([X + 1, ty, X + 3 + 7 * len(str(i)), ty + 11], fill=(0, 0, 0))
+                d.text((X + 2, ty), str(i), fill=(255, 255, 255))
+    for j in range(px.height + 1):
+        if passo >= 4 or j % ogni == 0:
+            Y = oy + j * passo
+            forte = j % etichetta == 0 or j == px.height
+            d.line([(ox, Y), (ox + px.width * passo, Y)], fill=(255, 0, 255) if forte else (110, 110, 110), width=1)
+            if forte and j < px.height:
+                t = str(j)
+                tx = max(0, ox - 3 - 7 * len(t))
+                d.rectangle([tx, Y + 1, tx + 2 + 7 * len(t), Y + 12], fill=(0, 0, 0))
+                d.text((tx + 1, Y + 1), t, fill=(255, 255, 255))
+    return img
 
 
 def _griglia(img: PILImage.Image, W: int, H: int, box: list[float] | None = None) -> PILImage.Image:
@@ -301,7 +376,14 @@ def project_create(path: str | None = None, name: str = "untitled", preset: str 
         _stores[s.path] = s
     _current[0] = s
     _ui_attach(s)
-    return s.summary()
+    return _con_memoria(s.summary())
+
+
+def _con_memoria(out: dict) -> dict:
+    """Aggiunge la memoria fra i documenti, se c'e': e' il primo giro di ogni lavoro."""
+    if m := memoria.contesto():
+        out["memoria"] = m
+    return out
 
 
 @_strumento()
@@ -311,8 +393,8 @@ def project_open(path: str) -> dict:
     if s.path:
         _stores[s.path] = s
     _current[0] = s
-    _ui_attach(s)
-    return s.summary()
+    _ui_attach(s, origine=path)
+    return _con_memoria(s.summary())
 
 
 @_strumento()
@@ -352,12 +434,17 @@ def redo(project: str | None = None) -> dict:
 
 
 @_strumento()
-def add_image(path: str | None = None, asset: str | None = None, x: float | None = None,
-              y: float | None = None, scale: float | None = None, fit: str = "contain",
-              name: str | None = None, above: str | None = None, project: str | None = None) -> dict:
-    """Image layer from a file (path) or an imported asset. fit: contain, cover, width, height, none
-    (ignored if scale given). Without x/y it is centered. above=<layer> to insert right above it."""
-    return _store(project).add_image(asset=asset, path=path, x=x, y=y, scale=scale, fit=fit, name=name, above=above)
+async def add_image(path: str | None = None, asset: str | None = None, url: str | None = None,
+                    x: float | None = None, y: float | None = None, scale: float | None = None,
+                    fit: str = "contain", name: str | None = None, above: str | None = None,
+                    credit: str | None = None, project: str | None = None) -> dict:
+    """Image layer from a file (path), an imported asset, or a web image (url, http/https: it is
+    downloaded into the document's assets; pass credit="license, author" from search_images so it can
+    be cited). fit: contain, cover, width, height, none (ignored if scale given). Without x/y it is
+    centered. above=<layer> to insert right above it."""
+    s = _store(project)
+    return await _off(s.add_image, asset=asset, path=path, x=x, y=y, scale=scale, fit=fit, name=name,
+                      above=above, url=url, credit=credit)
 
 
 @_strumento()
@@ -409,6 +496,57 @@ def paint_stroke(points: list, layer: str | None = None, color: str = "#000000",
     light and color of the destination)."""
     return _store(project).paint_stroke(points, layer, color, size, hardness, opacity, erase, source=source,
                                         heal=heal)
+
+
+@_strumento()
+def add_pixel_layer(width: int | None = None, height: int | None = None, cell: float | None = None,
+                    x: float | None = None, y: float | None = None, rows: list[str] | None = None,
+                    palette: dict | None = None, source: str | None = None, colors: int = 16,
+                    name: str | None = None, project: str | None = None) -> dict:
+    """Pixel-art layer: a grid of width x height cells, each `cell` document px (default: as big as
+    fits, centered). rows=["..aa..", ".abba."] + palette={"a": "#222034", "b": "#ffcc00"} draws it at
+    once ("." = empty). source=<layer> or "canvas" pixelates an existing image into the grid
+    (width cells wide, `colors` colors), placed over it. Then pixel_draw / pixel_paint."""
+    return _store(project).add_pixel_layer(width, height, cell, x, y, rows, palette, source, colors, name)
+
+
+@_strumento()
+def pixel_draw(rows: list[str], layer: str | None = None, x: int = 0, y: int = 0, palette: dict | None = None,
+               over: bool = False, project: str | None = None) -> dict:
+    """Paste ASCII art into a pixel layer, top-left at cell x,y: one character = one cell, "." or
+    space = empty. Characters come from palette={char: color} (merged into the layer's) or the
+    layer's palette. over=true: empty cells of the block keep what is below (a sprite on a scene).
+    layer omitted = the topmost pixel layer."""
+    return _store(project).pixel_draw(rows, layer, x, y, palette, over)
+
+
+@_strumento()
+def pixel_paint(color: str | None = None, layer: str | None = None, cells: list | None = None,
+                line: list | None = None, rect: list | None = None, ellipse: list | None = None,
+                flood: list | None = None, replace: str | None = None, filled: bool = True,
+                project: str | None = None) -> dict:
+    """Color cells of a pixel layer, coordinates in CELLS (0,0 = top left): cells=[[x,y],...],
+    line=[[x,y],...] (polyline, no gaps), rect/ellipse=[x,y,w,h] (filled=false = 1-cell outline),
+    flood=[x,y] (bucket fill), replace=<color or char> (recolor every such cell). color: #hex, CSS
+    name or a palette character; "transparent" or "." erases."""
+    return _store(project).pixel_paint(color, layer, cells, line, rect, ellipse, flood, replace, filled)
+
+
+@_strumento()
+def pixel_read(layer: str | None = None, box: list | None = None, project: str | None = None) -> dict:
+    """Read a pixel layer back as text: rows (one char per cell), palette, cells per color.
+    box=[x,y,w,h] in cells reads a part. Check your pixel art with this."""
+    return _store(project).pixel_read(layer, box)
+
+
+@_strumento()
+def set_pixels(layer: str | None = None, width: int | None = None, height: int | None = None,
+               anchor: str = "top_left", cell: float | None = None, palette: dict | None = None,
+               clear: bool = False, project: str | None = None) -> dict:
+    """Pixel layer grid and palette. width/height add or cut cells without scaling the art (anchor:
+    top_left, center, bottom...). cell = document px per cell. palette={char: color} recolors every
+    cell of that char (a palette swap); {char: null} removes it and empties its cells. clear=true."""
+    return _store(project).set_pixels(layer, width, height, anchor, cell, palette, clear)
 
 
 @_strumento()
@@ -563,8 +701,29 @@ def move_effect(layer: str, index: int, to: int, project: str | None = None) -> 
 
 @_strumento()
 def list_looks() -> list:
-    """Ready-made looks for apply_look."""
-    return [f"{x['name']}: {x['desc']}" for x in presets.describe()]
+    """Looks for apply_look: the ready-made ones and the user's own (marked "(yours)")."""
+    return [f"{x['name']}: {x['desc']}" + (" (yours)" if x.get("user") else "") for x in presets.describe()]
+
+
+@_strumento()
+def create_look(name: str, layer: str | None = None, effects: list[dict] | None = None, desc: str = "",
+                project: str | None = None) -> dict:
+    """Save a reusable look of the user's (kept on this computer, usable in every document).
+    From the filters of a layer (an adjustment layer is the usual source) or from effects=
+    [{"type", "params"}]. Same name = update. Then apply_look(name)."""
+    if effects is None:
+        if not layer:
+            raise ValueError("pass layer= (take its filters) or effects=")
+        ly = _store(project)._layer(layer, edit=False)
+        effects = [{"type": e.type, "params": e.params} for e in ly.effects
+                   if e.enabled and fx.REGISTRY.get(e.type, {}).get("kind") == "filter"]
+    return presets.salva(name, effects, desc)
+
+
+@_strumento()
+def delete_look(name: str) -> dict:
+    """Delete one of the user's own looks (built-in ones stay)."""
+    return presets.elimina(name)
 
 
 @_strumento()
@@ -639,6 +798,72 @@ def resize_image(width: int | None = None, height: int | None = None, project: s
 
 
 # --------------------------------------------------------------------------
+# immagini dal web
+# --------------------------------------------------------------------------
+
+
+@_strumento()
+async def search_images(query: str, count: int = 12, source: str = "auto", look: bool = True) -> list | dict:
+    """Search the web for images to use: source=openverse (openly licensed photos and art, no key),
+    wikimedia (Wikimedia Commons: places, famous people, objects, no key), brave (the whole web, needs
+    the user's Brave Search key; license unknown) or auto (all that are ready, mixed). Returns numbered
+    results with url, size, title, license, author; look=true also shows a contact sheet of the
+    thumbnails with the same numbers. Then add_image(url=..., credit=...). English queries find more.
+    Does not change the document."""
+    try:
+        trovate = await _off(web.search, query, count, source)
+    except web.WebError as exc:
+        raise EditError(str(exc)) from exc
+    risultati = [{"n": i, "url": r["url"], "size": f"{r['width']}x{r['height']}", "title": r["title"],
+                  "from": r["source"],
+                  "credit": ", ".join(t for t in (r["license"], r["creator"]) if t), "page": r["page"]}
+                 for i, r in enumerate(trovate)]
+    out = {"query": query, "results": risultati}
+    if not trovate:
+        return {**out, "hint": "nothing found: try other (English) words or another source"}
+    if look:
+        foglio = await _off(web.contact_sheet, trovate)
+        if foglio is not None:
+            return [_png(foglio), _json(out)]
+    return out
+
+
+@_strumento()
+async def web_search(query: str, count: int = 8, source: str = "auto", lang: str = "en") -> dict:
+    """Search the web for information: what something looks like, facts, colors, references, where
+    to find pictures of it. source=wikipedia (no key: summary and main image of each article),
+    brave (the whole web, with the user's Brave Search key) or auto (brave if ready, else wikipedia).
+    lang = language code (en, it, ...). Results: title, url, snippet, image (when known). To go
+    deeper: read_webpage(url). Does not change the document."""
+    try:
+        r = await _off(web.search_web, query, count, source, lang)
+    except web.WebError as exc:
+        raise EditError(str(exc)) from exc
+    out = {"query": query, "results": r}
+    if not r:
+        out["hint"] = "nothing found: try other words, lang=en, or search_images"
+    return out
+
+
+@_strumento()
+async def read_webpage(url: str, max_chars: int = 4000, look: bool = False) -> list | dict:
+    """Read a web page: title, description, text (cut at max_chars) and the numbered images it
+    contains (absolute URLs, the page's main image first). look=true also shows a contact sheet of
+    the first 12 images. Use an image with add_image(url=..., credit=<site>) and respect its rights.
+    Does not change the document."""
+    try:
+        r = await _off(web.read_page, url, max_chars)
+    except web.WebError as exc:
+        raise EditError(str(exc)) from exc
+    r["images"] = [{"n": i, **im} for i, im in enumerate(r["images"])]
+    if look and r["images"]:
+        foglio = await _off(web.contact_sheet, r["images"][:12])
+        if foglio is not None:
+            return [_png(foglio), _json(r)]
+    return r
+
+
+# --------------------------------------------------------------------------
 # guardare e misurare
 # --------------------------------------------------------------------------
 
@@ -647,7 +872,8 @@ def resize_image(width: int | None = None, height: int | None = None, project: s
 async def preview(width: int = 1024, box: list | None = None, layer: str | None = None, grid: bool = False,
                   project: str | None = None) -> list:
     """LOOK at the result: the real rendered image. box=[x,y,w,h] zooms on a detail (document px).
-    layer=<id> shows that layer alone. grid=true overlays a 10% grid labelled in document px."""
+    layer=<id> shows that layer alone. grid=true overlays a 10% grid labelled in document px; with
+    layer=<pixel layer> it draws that layer's cells, labelled in cells."""
     s = _store(project)
     width = max(64, min(int(width), 2048))
     p = s.project
@@ -669,7 +895,12 @@ async def preview(width: int = 1024, box: list | None = None, layer: str | None 
                 img = PILImage.alpha_composite(bg, img)
             else:
                 img = render.render(p, s.base_dir, scale=k)
-        if grid:
+        ly = s._layer(layer, edit=False) if layer else None
+        if grid and ly is not None and ly.type == "pixel":
+            # con box l'anteprima e' a scala k; senza, a scala k sulla tela intera
+            kk = img.width / (s._check_box(box)[2] if box else p.width)
+            img = _griglia_celle(img, ly, kk, s._check_box(box) if box else None)
+        elif grid:
             img = _griglia(img, p.width, p.height, s._check_box(box) if box else None)
         return img
 
@@ -721,8 +952,9 @@ async def ai_status() -> dict:
 @_strumento()
 def ai_services(service: str | None = None, models: dict | None = None, url: str | None = None,
                 default: bool | None = None) -> dict:
-    """Online AI services (OpenAI, Gemini, Stability, OpenRouter, Replicate, Anthropic, Ollama, custom):
-    which are ready, for which tasks (generate, edit, inpaint, describe, upscale, cutout), with which
+    """Online AI services (OpenAI, Gemini, Stability, OpenRouter, Replicate, Anthropic, Ollama, custom,
+    and Brave Search for the web tools): which are ready, for which tasks (generate, edit, inpaint,
+    describe, upscale, cutout, search), with which
     models. With service: set its models {task: model}, url, or default=true (used by backend="auto").
     API keys are pasted by the user in the editor (AI models) or set as env vars, never here."""
     if service:
@@ -834,7 +1066,7 @@ async def export_image(path: str, quality: int = 92, scale: float = 1.0, transpa
     transparent=true keeps alpha (png/webp). box exports a region."""
     s = _store(project)
     api = sys.modules.get("pedit.api")
-    if api is not None and api.S.store is s and api.MCP_ATTIVO:
+    if api is not None and api.S.store is s and (api.MCP_ATTIVO or api.background_info()):
         ok = await anyio.to_thread.run_sync(api.conferma_export, path)
         if not ok:
             return {"exported": False, "reason": "the user did not confirm the export"}
@@ -894,6 +1126,116 @@ def close_ui() -> dict:
 def report_issue(kind: str, title: str, details: str = "", tool: str = "") -> dict:
     """Log what is broken/clumsy/missing (kind: bug, scomodo, sbagliato, manca, lento), then go on."""
     return segnalazioni.aggiungi(kind, title, details, tool)
+
+
+# --------------------------------------------------------------------------
+# versioni
+# --------------------------------------------------------------------------
+
+
+@_strumento()
+def snapshot(name: str, note: str = "", project: str | None = None) -> dict:
+    """Save a named version of the document without changing it. Before trying a different
+    direction (another look, crop, composite): undo goes back, a version is kept."""
+    return _store(project).snapshot(name, note)
+
+
+@_strumento()
+def snapshots(project: str | None = None) -> list:
+    """Saved versions, newest first."""
+    return _store(project).snapshots()
+
+
+@_strumento()
+def restore_snapshot(name: str, project: str | None = None) -> dict:
+    """Bring the document back to a saved version (undo reverts it)."""
+    return _store(project).restore_snapshot(name)
+
+
+@_strumento()
+def delete_snapshot(name: str, project: str | None = None) -> dict:
+    """Delete a saved version."""
+    return _store(project).delete_snapshot(name)
+
+
+@_strumento()
+async def compare_versions(a: str, b: str | None = None, look: bool = False,
+                           project: str | None = None) -> list | dict:
+    """What changes between two versions (b omitted = the current document): layers added,
+    removed, changed, and pixel_change_pct. look=true also returns both side by side."""
+    s = _store(project)
+    out = await _off(s.compare_versions, a, b)
+    if not look:
+        return out
+    pa = s._progetto_versione(a)
+    pb = s.project if b is None else s._progetto_versione(b)
+
+    def affianca() -> PILImage.Image:
+        ia = render.render(pa, s.base_dir, scale=min(1.0, 512 / max(pa.width, pa.height))).convert("RGB")
+        ib = render.render(pb, s.base_dir, scale=min(1.0, 512 / max(pb.width, pb.height))).convert("RGB")
+        tela = PILImage.new("RGB", (ia.width + ib.width + 8, max(ia.height, ib.height) + 18), (30, 30, 30))
+        tela.paste(ia, (0, 18))
+        tela.paste(ib, (ia.width + 8, 18))
+        d = ImageDraw.Draw(tela)
+        d.text((4, 3), a, fill=(255, 255, 255))
+        d.text((ia.width + 12, 3), out["b"], fill=(255, 255, 255))
+        return tela
+
+    return [_png(await _off(affianca)), _json(out)]
+
+
+# --------------------------------------------------------------------------
+# l'utente: domande e memoria
+# --------------------------------------------------------------------------
+
+
+@_strumento()
+async def ask_user(domande: list[dict]) -> dict:
+    """Ask the user 1-4 questions with clickable options, in the editor, and wait for the answer.
+    Each: {"domanda": "...", "titolo": "short", "opzioni": [{"etichetta": "...", "descrizione":
+    "..."}, ...], "multipla": false}. 2-6 options, recommended first; the user can always type
+    another answer. For choices that are theirs: look, crop, format, which version to keep.
+    Needs the editor open (open_ui or pedit ui); otherwise ask in the conversation."""
+    api = sys.modules.get("pedit.api")
+    if api is None or not api.S.listeners:
+        return {"error": "no editor open: ask the question in the conversation"}
+    norm = domande_mod.valida(domande)
+    return await _off(api.chiedi, norm)
+
+
+@_strumento()
+def remember(note: str, section: str = "general") -> dict:
+    """Save to the memory shared by ALL documents (MEMORIA.md) a preference or choice of the
+    user: usual sizes, look, brand colors and fonts, text style, where images go, things to
+    avoid. One short, concrete line. section groups: preferences, brand, looks, text..."""
+    return memoria.ricorda(note, section)
+
+
+@_strumento()
+def forget(match: str) -> dict:
+    """Remove from the shared memory the entries containing ``match``."""
+    return memoria.dimentica(match)
+
+
+@_strumento()
+def memory() -> dict:
+    """The whole memory shared by all documents, and where its file is."""
+    return {"file": str(memoria.percorso()), "testo": memoria.leggi()}
+
+
+@_strumento()
+async def system_info() -> dict:
+    """pedit version, optional parts (AI, OpenCV, chat), ComfyUI, where settings and memory
+    live, and whether the web editor is open."""
+    import importlib.util
+    import platform
+
+    api = sys.modules.get("pedit.api")
+    return {"pedit": __version__, "python": platform.python_version(),
+            "extras": {m: importlib.util.find_spec(m) is not None for m in ("rembg", "cv2", "anthropic")},
+            "comfyui": await _off(comfy.status),
+            "memory": str(memoria.percorso()),
+            "ui": api.background_info() if api else None}
 
 
 def main() -> None:

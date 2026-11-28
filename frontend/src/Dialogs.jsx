@@ -1,6 +1,6 @@
 // Finestre: nuovo documento, apri/importa (sfoglia il disco), esporta, genera.
 import { useEffect, useState } from 'react'
-import { api } from './api.js'
+import { api, scegliFile } from './api.js'
 
 export function Modal({ title, onClose, children }) {
   return (
@@ -13,7 +13,20 @@ export function Modal({ title, onClose, children }) {
   )
 }
 
-export function NewDoc({ presets, home, onCreate, onClose }) {
+// "Browse…" accanto a un percorso da scrivere: la finestra Salva del sistema
+function SfogliaSalva({ mode, path, onPath }) {
+  const [err, setErr] = useState('')
+  const vai = async () => {
+    const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+    try {
+      const p = await scegliFile(mode, { folder: i > 0 ? path.slice(0, i) : null, name: i >= 0 ? path.slice(i + 1) : path })
+      if (p?.length) onPath(p[0])
+    } catch (e) { setErr(e.message) }
+  }
+  return <button onClick={vai} title={err || 'Choose where with the system window'}>Browse…</button>
+}
+
+export function NewDoc({ presets, home, dialogo, onCreate, onClose }) {
   const [name, setName] = useState('untitled')
   const [preset, setPreset] = useState('1080p')
   const [w, setW] = useState(1920)
@@ -38,7 +51,8 @@ export function NewDoc({ presets, home, onCreate, onClose }) {
         <label className="check"><input type="checkbox" checked={transparent} onChange={e => setTransparent(e.target.checked)} /> transparent</label>
       </div>
       <label className="numfield wide"><span>Save as</span>
-        <input value={path} placeholder={`${home}${sep}${name}.json (optional, enables autosave)`} onChange={e => setPath(e.target.value)} /></label>
+        <input value={path} placeholder={`${home}${sep}${name}.json (optional, enables autosave)`} onChange={e => setPath(e.target.value)} />
+        {dialogo && <SfogliaSalva mode="save" path={path || `${home}${sep}${name}.json`} onPath={setPath} />}</label>
       <div className="modal-foot">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" onClick={() => onCreate({ name, width: w, height: h, background: transparent ? 'transparent' : bg, path: path || null })}>Create</button>
@@ -87,7 +101,7 @@ export function Browse({ mode, home, onPick, onClose }) {
   )
 }
 
-export function Export({ project, home, formats, onClose, onDone }) {
+export function Export({ project, home, formats, dialogo, onClose, onDone }) {
   const sep = home?.includes('\\') ? '\\' : '/'
   const [path, setPath] = useState(`${home}${sep}${project?.name || 'image'}.png`)
   const [quality, setQuality] = useState(92)
@@ -102,7 +116,8 @@ export function Export({ project, home, formats, onClose, onDone }) {
   }
   return (
     <Modal title="Export image" onClose={onClose}>
-      <label className="numfield wide"><span>File</span><input value={path} onChange={e => setPath(e.target.value)} /></label>
+      <label className="numfield wide"><span>File</span><input value={path} onChange={e => setPath(e.target.value)} />
+        {dialogo && <SfogliaSalva mode="export" path={path} onPath={setPath} />}</label>
       <p className="hint">The extension picks the format: {(formats || ['.png', '.jpg', '.webp', '.tif']).join(' ')}</p>
       <div className="grid2">
         <label className="numfield"><span>Quality</span><input type="number" min={1} max={100} value={quality} onChange={e => setQuality(+e.target.value)} /></label>
@@ -248,7 +263,9 @@ export function Describe({ target, services, onClose, onSettings }) {
 }
 
 const COMPITI = { generate: 'Text to image', edit: 'Image to image', inpaint: 'Fill (inpaint)', describe: 'Image to text',
-  upscale: 'Upscale', cutout: 'Background removal' }
+  upscale: 'Upscale', cutout: 'Background removal', search: 'Web search' }
+// compiti senza un modello da scegliere (la ricerca web e' un servizio, non un modello)
+const SENZA_MODELLO = ['search']
 
 // modelli in rete: chiave, modello per compito, servizio predefinito di Auto
 export function AIServices({ services, onSaved, onClose }) {
@@ -283,7 +300,7 @@ export function AIServices({ services, onSaved, onClose }) {
           placeholder={p.chiave ? `${p.chiave}${p.chiave_da_altrove ? ' (from assistant or env)' : ''}` : 'paste the key'} /></label>}
       {p?.indirizzo_modificabile && <label className="numfield wide"><span>Address</span>
         <input value={url} placeholder="https://…/v1" onChange={e => setUrl(e.target.value)} /></label>}
-      {p?.fa.map(c => (
+      {p?.fa.filter(c => !SENZA_MODELLO.includes(c)).map(c => (
         <label key={c} className="numfield wide"><span>{COMPITI[c] || c}</span>
           <input list={`m-${pid}`} value={models[c] ?? ''} onChange={e => setModels({ ...models, [c]: e.target.value })} /></label>))}
       <datalist id={`m-${pid}`}>{p?.suggeriti?.map(m => <option key={m} value={m} />)}</datalist>
@@ -292,8 +309,8 @@ export function AIServices({ services, onSaved, onClose }) {
       {ok && <p className="hint">{ok}</p>}
       <div className="modal-foot">
         {p?.chiave && !p.chiave_da_altrove && <button onClick={() => save({ key: '' })}>Forget key</button>}
-        <label className="check" title="Auto uses this service to generate, fill and edit">
-          <input type="checkbox" checked={services?.default === pid} onChange={e => save({ default: e.target.checked })} /> default for Auto</label>
+        {p?.fa.some(c => !SENZA_MODELLO.includes(c)) && <label className="check" title="Auto uses this service to generate, fill and edit">
+          <input type="checkbox" checked={services?.default === pid} onChange={e => save({ default: e.target.checked })} /> default for Auto</label>}
         <span className="grow" />
         <button onClick={onClose}>Close</button>
         <button className="primary" onClick={() => save()}>Save</button>
@@ -302,13 +319,130 @@ export function AIServices({ services, onSaved, onClose }) {
   )
 }
 
-export function Question({ q, onAnswer }) {
+// Le domande dell'assistente (ask_user, conferma export), come in Claude Code:
+// opzioni da cliccare, una casella per scrivere altro, "don't answer" per
+// chiuderle. Finche' non si risponde l'assistente aspetta.
+export function Questions({ q, onAnswer }) {
+  const [scelte, setScelte] = useState({})
+  const [altro, setAltro] = useState({})
+  const lista = q.domande || []
+  const pronta = lista.every((_, i) => (scelte[i]?.length > 0) || (altro[i] || '').trim())
+  const tocca = (i, etichetta, multipla) => setScelte(s => {
+    const ora = s[i] || []
+    if (!multipla) return { ...s, [i]: ora[0] === etichetta ? [] : [etichetta] }
+    return { ...s, [i]: ora.includes(etichetta) ? ora.filter(x => x !== etichetta) : [...ora, etichetta] }
+  })
+  const invia = () => {
+    const risposte = {}
+    lista.forEach((d, i) => {
+      const scritto = (altro[i] || '').trim()
+      const sc = scelte[i] || []
+      risposte[d.domanda] = d.multipla ? [...sc, ...(scritto ? [scritto] : [])] : (scritto || sc[0])
+    })
+    onAnswer(risposte)
+  }
   return (
-    <Modal title="The assistant asks" onClose={() => onAnswer(false)}>
-      <p>{q.text}</p>
+    <Modal title="The assistant asks you" onClose={() => onAnswer({ __annulla__: true })}>
+      {lista.map((d, i) => (
+        <div key={i} className="domanda">
+          {d.titolo && <span className="tag">{d.titolo}</span>}
+          <p><b>{d.domanda}</b></p>
+          {d.opzioni.map(o => {
+            const on = (scelte[i] || []).includes(o.etichetta)
+            return (
+              <button key={o.etichetta} className={'opzione' + (on ? ' on' : '')} onClick={() => tocca(i, o.etichetta, d.multipla)}>
+                <span className={'spunta' + (d.multipla ? ' quadra' : '')} />
+                <span className="otesto"><b>{o.etichetta}</b>{o.descrizione && <small>{o.descrizione}</small>}</span>
+              </button>)
+          })}
+          <input className="altro" placeholder="Other: write your answer" value={altro[i] || ''}
+            onChange={e => setAltro(a => ({ ...a, [i]: e.target.value }))}
+            onKeyDown={e => { if (e.key === 'Enter' && pronta) invia() }} />
+          {d.multipla && <p className="hint">You can pick more than one.</p>}
+        </div>))}
       <div className="modal-foot">
-        <button onClick={() => onAnswer(false)}>No</button>
-        <button className="primary" onClick={() => onAnswer(true)}>Yes</button>
+        <button onClick={() => onAnswer({ __annulla__: true })}>Don't answer</button>
+        <button className="primary" disabled={!pronta} onClick={invia}>Answer</button>
+      </div>
+    </Modal>
+  )
+}
+
+// immagini dal web: cerca (Openverse, Wikimedia, Brave con la chiave) o prendi quelle di una pagina
+const FONTI_WEB = [['auto', 'All sources'], ['openverse', 'Openverse (free licenses)'],
+  ['wikimedia', 'Wikimedia Commons'], ['brave', 'Brave Search (whole web)']]
+
+export function WebImages({ onAdd, onSettings, onClose }) {
+  const [mode, setMode] = useState('search')
+  const [q, setQ] = useState('')
+  const [source, setSource] = useState('auto')
+  const [url, setUrl] = useState('')
+  const [items, setItems] = useState(null)
+  const [info, setInfo] = useState('')
+  const [brave, setBrave] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const add = async it => {
+    setBusy(true); setErr('')
+    const credit = [it.license, it.creator].filter(Boolean).join(', ')
+    const errore = await onAdd({ url: it.url, credit: credit || null, name: it.title ? it.title.slice(0, 40) : null })
+    setBusy(false)
+    if (errore) setErr(errore)
+    else onClose()
+  }
+  const go = async () => {
+    setBusy(true); setErr(''); setItems(null); setInfo('')
+    try {
+      if (mode === 'search') {
+        if (!q.trim()) throw new Error('Type what you are looking for.')
+        const r = await api(`/api/web/images?q=${encodeURIComponent(q.trim())}&source=${source}`)
+        setItems(r.results); setBrave(r.brave)
+      } else {
+        if (!url.trim()) throw new Error('Paste the address of a page or an image.')
+        try {
+          const r = await api(`/api/web/page?url=${encodeURIComponent(url.trim())}`)
+          const sito = new URL(r.url).hostname.replace(/^www\./, '')
+          setItems(r.images.map(i => ({ url: i.url, thumb: i.url, title: i.alt, creator: sito })))
+          setInfo(r.title)
+        } catch (e) {
+          // l'indirizzo e' gia' un'immagine: si aggiunge e basta
+          if (/is an image/.test(e.message)) { setBusy(false); await add({ url: url.trim() }); return }
+          throw e
+        }
+      }
+    } catch (e) { setErr(e.message) }
+    setBusy(false)
+  }
+  return (
+    <Modal title="Images from the web" onClose={onClose}>
+      <div className="row">
+        <button className={mode === 'search' ? 'primary' : ''} onClick={() => { setMode('search'); setItems(null); setErr('') }}>Search</button>
+        <button className={mode === 'page' ? 'primary' : ''} onClick={() => { setMode('page'); setItems(null); setErr('') }}>From a page or URL</button>
+      </div>
+      {mode === 'search' ? <div className="row">
+        <input className="grow" autoFocus value={q} placeholder="red fox in the snow" onChange={e => setQ(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && go()} />
+        <select value={source} onChange={e => setSource(e.target.value)}>{FONTI_WEB.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+      </div> : <input autoFocus value={url} placeholder="https://… (a web page, or an image)" onChange={e => setUrl(e.target.value)}
+        onKeyDown={e => e.key === 'Enter' && go()} />}
+      {mode === 'search' && brave === false &&
+        <p className="hint">Free-license sources only. <button className="link" onClick={onSettings}>Add a Brave Search key…</button> to search the whole web.</p>}
+      {info && <p className="hint">{info}</p>}
+      {err && <p className="warn">{err}</p>}
+      {items && !items.length && <p className="hint">Nothing found.</p>}
+      {items && items.length > 0 && <div className="web-grid">
+        {items.map((it, i) => (
+          <button key={it.url + i} className="web-item" disabled={busy} onClick={() => add(it)}
+            title={[it.title, it.license, it.creator, it.width ? `${it.width}×${it.height}` : ''].filter(Boolean).join('\n')}>
+            <img src={it.thumb} alt={it.title || ''} loading="lazy" referrerPolicy="no-referrer"
+              onError={e => { e.currentTarget.closest('.web-item').style.display = 'none' }} />
+            <small>{it.license || it.creator || ''}</small>
+          </button>))}
+      </div>}
+      <p className="hint">Click an image to add it as a layer. Respect the license and credit the author.</p>
+      <div className="modal-foot">
+        <button onClick={onClose}>Close</button>
+        <button className="primary" disabled={busy} onClick={go}>{busy ? 'Working…' : mode === 'search' ? 'Search' : 'Open'}</button>
       </div>
     </Modal>
   )

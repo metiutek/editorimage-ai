@@ -35,12 +35,12 @@ from typing import Any, Callable, Iterator
 
 PROVIDERS: list[dict] = [
     {"id": "claude_code", "nome": "Claude Code", "tipo": "claude_code", "chiave": False,
-     "modello": "", "modelli": ["", "opus", "sonnet", "haiku"],
+     "modello": "", "modelli": ["", "fable", "opus", "sonnet", "haiku"],
      "nota": "Uses the Claude Code installed on this computer, with your subscription. "
              "No key to paste."},
     {"id": "anthropic", "nome": "Anthropic (Claude)", "tipo": "anthropic", "chiave": True,
      "env": "ANTHROPIC_API_KEY", "modello": "claude-opus-5-5",
-     "modelli": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"],
+     "modelli": ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5", "claude-haiku-5-5"],
      "nota": "Key from console.anthropic.com"},
     {"id": "openai", "nome": "OpenAI", "tipo": "openai", "chiave": True, "env": "OPENAI_API_KEY",
      "base": "https://api.openai.com/v1", "modello": "gpt-5", "modelli": ["gpt-5", "gpt-5-mini"],
@@ -70,7 +70,23 @@ PROVIDERS: list[dict] = [
      "nota": "Any service exposing /chat/completions: paste the address and key"},
 ]
 
-MAX_TURNS = 16
+# A cosa puo' arrivare l'assistente della chat, oltre all'editor:
+# - editor: solo pedit (piu' lettura di file, pagine e ricerca web)
+# - estensioni: anche skill, server MCP, plugin e Chrome dell'utente; con
+#   Claude Code le azioni le approva la sua modalita' auto (le sicure passano,
+#   le rischiose no); con i modelli via API arrivano skill e server MCP locali
+# - completo: Claude Code senza nessuna richiesta di permesso (comandi, file,
+#   computer). Solo se l'utente lo sceglie, sapendo cosa vuol dire.
+ACCESSI = ("editor", "estensioni", "completo")
+
+# Quanto ragiona il modello prima di agire: Claude Code (--effort) e Claude via
+# API (output_config.effort). "" = il default del motore. Un fotomontaggio con
+# ricerca, scontorni e controlli vuole high o piu'; un ritocco al volo no.
+SFORZI = ("low", "medium", "high", "xhigh", "max")
+
+# Un fotomontaggio vero sono decine di giri (cerca, scarica, scontorna, guarda,
+# correggi): con 16 l'assistente si fermava a meta'.
+MAX_TURNS = 80
 MAX_IMMAGINI = 6
 
 
@@ -100,6 +116,11 @@ def carica() -> dict:
     cfg.setdefault("provider", "")
     for k in ("chiavi", "modelli", "indirizzi"):
         cfg.setdefault(k, {})
+    if cfg.get("accesso") not in ACCESSI:
+        cfg["accesso"] = "editor"
+    cfg.setdefault("server_spenti", [])
+    if cfg.get("sforzo") not in SFORZI:
+        cfg["sforzo"] = ""
     return cfg
 
 
@@ -132,6 +153,42 @@ def imposta(provider_id: str, chiave: str | None = None, modello: str | None = N
         cfg["provider"] = provider_id
     salva(cfg)
     return stato()
+
+
+def imposta_accesso(accesso: str | None = None, server_spenti: list[str] | None = None) -> dict:
+    """Livello di accesso dell'assistente e server MCP da lasciare fuori."""
+    cfg = carica()
+    if accesso is not None:
+        if accesso not in ACCESSI:
+            raise ValueError(f"access must be one of {', '.join(ACCESSI)}")
+        cfg["accesso"] = accesso
+    if server_spenti is not None:
+        cfg["server_spenti"] = sorted({str(x) for x in server_spenti})
+    salva(cfg)
+    return stato()
+
+
+def imposta_rapido(modello: str | None = None, sforzo: str | None = None) -> dict:
+    """Modello e sforzo del motore attivo, senza passare dalle impostazioni."""
+    cfg = carica()
+    pid = cfg["provider"] or _scelta_automatica(cfg)
+    if not pid:
+        raise RuntimeError("no model configured: open the assistant settings")
+    if modello is not None:
+        cfg["modelli"][pid] = modello.strip()
+    if sforzo is not None:
+        if sforzo and sforzo not in SFORZI:
+            raise ValueError(f"effort must be one of {', '.join(SFORZI)}")
+        cfg["sforzo"] = sforzo
+    if not cfg["provider"]:
+        cfg["provider"] = pid
+    salva(cfg)
+    return stato()
+
+
+def ha_sforzo(p: dict) -> bool:
+    """Solo Claude (Code o API) capisce lo sforzo."""
+    return p["tipo"] in ("claude_code", "anthropic")
 
 
 def _chiave(p: dict, cfg: dict) -> str:
@@ -193,7 +250,10 @@ def stato() -> dict:
     attivo = cfg["provider"] or _scelta_automatica(cfg)
     a = next((e for e in elenco if e["id"] == attivo), None)
     return {
-        "provider": attivo, "providers": elenco,
+        "provider": attivo, "providers": elenco, "accesso": cfg["accesso"],
+        "sforzo": cfg["sforzo"],
+        "sforzi": list(SFORZI) if attivo and ha_sforzo(provider(attivo)) else [],
+        "modelli": a["modelli"] if a else [],
         "ok": bool(a and a["pronto"]),
         "model": a["modello"] if a else "", "nome": a["nome"] if a else "",
         "motivo": (a["motivo"] if a else "choose a model in the assistant settings"),
@@ -281,7 +341,7 @@ def run_anthropic(p: dict, cfg: dict, system: str, tools: list[dict], history: l
                 cache_control={"type": "ephemeral"},
                 messages=history,
                 thinking={"type": "adaptive"},
-                output_config={"effort": "high"},
+                output_config={"effort": cfg.get("sforzo") or "high"},
                 betas=["server-side-fallback-2026-07-01"],
                 extra_body={"fallbacks": "default"},
             ) as stream:
@@ -506,6 +566,8 @@ def run_openai(p: dict, cfg: dict, system: str, tools: list[dict], history: list
 # --------------------------------------------------------------------------
 
 PREFISSO_MCP = "mcp__pedit__"
+# passaggi interni di Claude Code che non dicono niente a chi ritocca
+_INTERNI = {"ToolSearch", "TodoWrite", "Task", "Agent", "ExitPlanMode", "EnterPlanMode"}
 
 SISTEMA_CLAUDE_CODE = """Stai lavorando dentro pedit, l'editor di immagini che l'utente ha aperto nel browser.
 Il documento aperto e' quello che vedi con gli strumenti mcp__pedit__ (project_info per lo
@@ -518,8 +580,55 @@ di regolazione, maschere, toppe su livelli nuovi. Prima di dire che hai finito c
 review_image.
 
 Non esportare mai di tua iniziativa: export_image solo se l'utente lo chiede, e l'editor
-gli chiede comunque conferma. Se l'utente indica delle zone dell'immagine, le immagini di
-riferimento sono file PNG che puoi aprire con Read. Rispondi nella lingua dell'utente, breve."""
+gli chiede comunque conferma. Per le scelte che spettano all'utente (look, ritaglio,
+formato, quale versione tenere) usa mcp__pedit__ask_user, che gli mostra le domande con
+le opzioni nell'editor: AskUserQuestion qui non funziona. Quando l'utente esprime una
+preferenza che vale oltre questo documento, salvala con mcp__pedit__remember.
+
+Se l'utente indica delle zone dell'immagine, le immagini di riferimento sono file PNG
+che puoi aprire con Read. Scrivi sempre nella lingua in cui ti scrive l'utente
+(l'interfaccia e' in inglese), breve."""
+
+
+_NOTA_ACCESSO = {
+    "editor": "",
+    "estensioni": """
+
+Oltre a pedit hai le skill, i server MCP, i plugin e il browser (Chrome) che l'utente
+ha configurato in Claude Code: usali quando servono al lavoro (una skill per un compito
+specializzato, un server MCP per un programma esterno, il browser per cercare e
+scaricare materiale). Le azioni rischiose vengono rifiutate: se ne serve una, chiedila
+all'utente con mcp__pedit__ask_user.""",
+    "completo": """
+
+L'utente ti ha dato accesso completo al computer: oltre a pedit hai skill, server MCP,
+plugin, browser, comandi e file, senza richieste di permesso. Usalo per il lavoro che ti
+chiede e niente di piu'. Prima di cancellare, sovrascrivere, inviare o pubblicare
+qualcosa fuori dal documento chiedi conferma con mcp__pedit__ask_user.""",
+}
+
+
+def argomenti_accesso(cfg: dict) -> list[str]:
+    """Le opzioni di Claude Code per il livello di accesso scelto.
+
+    editor: solo il server MCP di pedit (``--strict-mcp-config``) e strumenti in
+    sola lettura. Negli altri due livelli Claude Code carica la configurazione
+    dell'utente: server MCP, skill, plugin; ``--chrome`` accende il browser.
+    """
+    accesso = cfg.get("accesso", "editor")
+    if accesso == "editor":
+        return ["--strict-mcp-config",
+                # solo lettura oltre a pedit: immagini e PDF allegati, cartelle, link, ricerche
+                "--allowedTools", "mcp__pedit", "Read", "Glob", "WebFetch", "WebSearch"]
+    spenti = [f"mcp__{n}" for n in cfg.get("server_spenti") or []]
+    out = ["--chrome", "--allowedTools", "mcp__pedit", "Read", "Glob", "Grep", "WebFetch",
+           "WebSearch", "Skill"]
+    if spenti:
+        out += ["--disallowedTools", *spenti]
+    if accesso == "completo":
+        return out + ["--permission-mode", "bypassPermissions"]
+    # le azioni sicure le approva il classificatore di Claude Code, le altre no
+    return out + ["--permission-mode", "auto"]
 
 
 def _comando_claude(exe: str) -> list[str]:
@@ -537,14 +646,14 @@ def run_claude_code(p: dict, cfg: dict, stato_chat: dict, contenuto: list[dict],
     config_mcp = json.dumps({"mcpServers": {"pedit": {"type": "http", "url": mcp_url}}})
     args = _comando_claude(exe) + [
         "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        "--mcp-config", config_mcp, "--strict-mcp-config",
-        # solo lettura oltre a pedit: immagini e PDF allegati, cartelle indicate, link
-        "--allowedTools", "mcp__pedit", "Read", "Glob", "WebFetch",
-        "--append-system-prompt", SISTEMA_CLAUDE_CODE,
+        "--mcp-config", config_mcp] + argomenti_accesso(cfg) + [
+        "--append-system-prompt", SISTEMA_CLAUDE_CODE + _NOTA_ACCESSO[cfg["accesso"]],
     ]
     modello = _modello(p, cfg)
     if modello:
         args += ["--model", modello]
+    if cfg.get("sforzo"):
+        args += ["--effort", cfg["sforzo"]]
     if stato_chat.get("sessione"):
         args += ["--resume", stato_chat["sessione"]]
 
@@ -608,7 +717,9 @@ def run_claude_code(p: dict, cfg: dict, stato_chat: dict, contenuto: list[dict],
                         grezzo = b.get("name", "")
                         # i passaggi interni di Claude Code (ricerca strumenti...)
                         # non dicono niente a chi ritocca: si mostrano solo pedit e Read
-                        if not grezzo.startswith(PREFISSO_MCP) and grezzo not in ("Read", "Glob", "WebFetch"):
+                        if grezzo in _INTERNI or (cfg["accesso"] == "editor" and not grezzo.startswith(
+                                PREFISSO_MCP) and grezzo not in ("Read", "Glob", "WebFetch",
+                                                                 "WebSearch")):
                             continue
                         nome = grezzo.removeprefix(PREFISSO_MCP)
                         aperti[b.get("id", "")] = nome

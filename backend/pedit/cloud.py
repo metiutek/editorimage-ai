@@ -14,7 +14,9 @@ predefinito, che si cambia nelle impostazioni.
 - ``openrouter``: modelli di immagini via chat con ``modalities: ["image"]``;
 - ``replicate``: qualunque modello ``owner/nome`` (FLUX e simili);
 - ``anthropic``: Claude per descrivere le immagini;
-- ``ollama``: un modello di visione sul computer, senza chiave.
+- ``ollama``: un modello di visione sul computer, senza chiave;
+- ``brave``: Brave Search, non un modello: ricerca web e di immagini per
+  ``web.py``. Sta qui per avere la chiave nello stesso posto delle altre.
 
 Le chiavi stanno in ``~/.pedit/ai_api.json``, mai nel documento. Se manca, vale
 quella dell'assistente (``llm.json``, stessi id) o la variabile d'ambiente: una
@@ -41,7 +43,7 @@ from typing import Any
 
 from PIL import Image
 
-COMPITI = ("generate", "edit", "inpaint", "describe", "upscale", "cutout")
+COMPITI = ("generate", "edit", "inpaint", "describe", "upscale", "cutout", "search")
 
 PROVIDERS: list[dict] = [
     {"id": "openai", "nome": "OpenAI (GPT Image)", "tipo": "openai", "chiave": True, "env": "OPENAI_API_KEY",
@@ -83,6 +85,10 @@ PROVIDERS: list[dict] = [
      "base": "http://localhost:11434/v1", "fa": {"describe": "qwen2.5vl"},
      "suggeriti": ["qwen2.5vl", "llava", "gemma3"],
      "nota": "A local vision model: ollama pull qwen2.5vl"},
+    {"id": "brave", "nome": "Brave Search (web search)", "tipo": "brave", "chiave": True, "env": "BRAVE_API_KEY",
+     "base": "https://api.search.brave.com/res/v1", "fa": {"search": "web"}, "suggeriti": ["web"],
+     "nota": "Lets the assistant search the whole web for pages and images. Key from "
+             "api-dashboard.search.brave.com (free plan). Without it: Wikipedia, Openverse, Wikimedia Commons."},
     {"id": "custom", "nome": "Other (OpenAI compatible)", "tipo": "openai", "chiave": True, "base": "",
      "fa": {"generate": "", "edit": "", "inpaint": "", "describe": ""}, "suggeriti": [],
      "nota": "Any service exposing /images/generations, /images/edits or /chat/completions"},

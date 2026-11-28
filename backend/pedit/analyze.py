@@ -14,7 +14,7 @@ from PIL import Image
 
 from . import effects as fx
 from . import render
-from .model import Project
+from .model import PLACED_TYPES, Project
 
 
 def stats(arr: np.ndarray) -> dict:
@@ -112,7 +112,7 @@ def review(project: Project, base_dir: str | None = None) -> list[dict]:
         nome = ly.name or ly.id
         if not ly.visible:
             continue
-        if ly.type in ("image", "text", "shape"):
+        if ly.type in PLACED_TYPES:
             try:
                 w, h = render.content_size(ly, project, base_dir)
             except (KeyError, FileNotFoundError) as exc:

@@ -16,6 +16,7 @@ import copy
 import json
 import os
 import time
+import urllib.parse
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,27 +26,32 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from . import ai
+from . import pixelart as pxa
 from . import analyze
 from . import effects as fx
 from . import presets
 from . import render
+from . import web
 from .model import (
     BLEND_MODES,
     FILL_KINDS,
     GROUP_BLEND_MODES,
     IMAGE_EXTS,
     MASK_KINDS,
+    PLACED_TYPES,
     SHAPE_KINDS,
     Asset,
     Effect,
     Fill,
     Layer,
     Mask,
+    Pixels,
     Project,
     Shape,
     Stroke,
     TextStyle,
     new_id,
+    to_dict,
 )
 
 MAX_HISTORY = 100
@@ -279,7 +285,8 @@ class Store:
             out["assets"] = [vars(a) | {} for a in p.assets]
         else:
             out["assets"] = [{"id": a.id, "name": a.name, "width": a.width, "height": a.height,
-                              "generated": a.generated} for a in p.assets]
+                              "generated": a.generated} | ({"source": a.source} if a.source else {})
+                             for a in p.assets]
         return out
 
     def layer_view(self, ly: Layer, detail: str = "normal") -> dict:
@@ -288,7 +295,7 @@ class Store:
         for k, default in (("visible", True), ("locked", False), ("opacity", 1.0), ("blend", "normal")):
             if getattr(ly, k) != default or detail == "full":
                 v[k] = getattr(ly, k)
-        if ly.type in ("image", "text", "shape"):
+        if ly.type in PLACED_TYPES:
             try:
                 w, h = render.content_size(ly, self.project, self.base_dir)
             except (KeyError, FileNotFoundError, OSError):
@@ -312,6 +319,12 @@ class Store:
             v["shape"] = vars(ly.shape)
         if ly.type == "fill":
             v["fill"] = vars(ly.fill)
+        if ly.type == "pixel":
+            px = ly.pixels
+            v["grid"] = [px.width, px.height]
+            v["cell"] = round(px.cell, 3)
+            v["palette"] = dict(px.palette)
+            v["filled"] = pxa.piene(px)
         if ly.type == "paint":
             v["strokes"] = len(ly.strokes)
             cloni = sum(1 for st in ly.strokes if st.clone)
@@ -448,14 +461,37 @@ class Store:
     # ---- livelli: creazione --------------------------------------------
     def add_image(self, asset: str | None = None, path: str | None = None, x: float | None = None,
                   y: float | None = None, scale: float | None = None, fit: str = "contain",
-                  name: str | None = None, index: int | None = None, above: str | None = None) -> dict:
-        """Livello immagine. ``fit``: contain (dentro la tela), cover (la riempie), width, none."""
+                  name: str | None = None, index: int | None = None, above: str | None = None,
+                  url: str | None = None, credit: str | None = None) -> dict:
+        """Livello immagine da un asset, un file o un indirizzo web.
+
+        ``fit``: contain (dentro la tela), cover (la riempie), width, height, none.
+        Da ``url`` l'immagine si scarica in un asset nuovo, che ricorda in
+        ``source`` l'indirizzo e ``credit`` (licenza, autore) per citarla.
+        """
         if fit not in ("contain", "cover", "width", "height", "none"):
             raise EditError("fit must be contain, cover, width, height or none")
+        scaricata = None
+        if asset is None and not path and url:
+            try:
+                scaricata = web.fetch_file(url)
+            except web.WebError as exc:
+                raise EditError(str(exc)) from exc
         with self._edit():
+            if scaricata is not None:
+                # il file com'e' arrivato: un JPEG risalvato in PNG pesa dieci volte tanto
+                dati, ext = scaricata
+                f = self.assets_dir() / f"web_{uuid.uuid4().hex[:8]}{ext}"
+                f.write_bytes(dati)
+                w, h = self._probe(str(f))
+                nome = name or urllib.parse.unquote(Path(urllib.parse.urlsplit(url).path).stem)[:40] or "Web image"
+                a = Asset(id=new_id("a"), path=self._percorso_asset(f), width=w, height=h, name=nome,
+                          source=" | ".join(t for t in (url, credit) if t))
+                self.project.assets.append(a)
+                asset = a.id
             if asset is None:
                 if not path:
-                    raise EditError("pass asset=<id> or path=<file>")
+                    raise EditError("pass asset=<id>, path=<file> or url=<http(s) image>")
                 asset = self._import_one(path)
             a = self.project.asset(asset)
             W, H = self.project.width, self.project.height
@@ -623,6 +659,196 @@ class Store:
             ly.strokes.append(Stroke(points=punti, color=color, size=float(size), hardness=float(hardness),
                                      opacity=float(opacity), erase=bool(erase), clone=clone, heal=bool(heal)))
         return {"layer": ly.id, "strokes": len(ly.strokes)}
+
+    # ---- pixel art -------------------------------------------------------
+    def add_pixel_layer(self, width: int | None = None, height: int | None = None, cell: float | None = None,
+                        x: float | None = None, y: float | None = None, rows: list | str | None = None,
+                        palette: dict | None = None, source: str | None = None, colors: int = 16,
+                        name: str | None = None, index: int | None = None, above: str | None = None) -> dict:
+        """Livello di pixel art: una griglia di celle da riempire con pixel_draw / pixel_paint.
+
+        Senza ``cell`` le celle sono grandi quanto basta perche' la griglia stia
+        nella tela, e la griglia si centra. ``rows`` + ``palette`` la disegnano
+        subito. ``source`` (un livello, o ``canvas``) la ricava da un'immagine
+        gia' nel documento: ridotta a ``width`` celle e ``colors`` colori, posata
+        sopra l'originale.
+        """
+        W, H = self.project.width, self.project.height
+        try:
+            disegno = pxa.blocco(rows) if rows is not None else None
+            pal: dict[str, str] = {}
+            bbox = None
+            if source is not None:
+                if disegno is not None:
+                    raise EditError("pass rows or source, not both")
+                if source == "canvas":
+                    img = render.render(self.project, self.base_dir, transparent=True)
+                else:
+                    img = render.layer_image(self.project, self._layer(source, edit=False).id, self.base_dir)
+                bbox = img.getbbox()
+                if bbox is None:
+                    raise EditError(f"{source} is empty")
+                img = img.crop(bbox)
+                bw, bh = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                if width is None and height is None:
+                    width = min(64, bw)
+                if width is None:
+                    width = max(1, round(height * bw / bh))
+                if height is None:
+                    height = max(1, round(width * bh / bw))
+                pal, disegno = pxa.da_immagine(img, width, height, colors)
+            elif disegno is not None:
+                if width is None:
+                    width = max((len(r) for r in disegno), default=1)
+                if height is None:
+                    height = max(1, len(disegno))
+            w, h = pxa.lati(32 if width is None else width, 32 if height is None else height)
+            if cell is None:
+                cell = (bbox[2] - bbox[0]) / w if bbox else max(1, int(min(W / w, H / h)))
+            if cell <= 0:
+                raise EditError("cell must be positive (document pixels per cell)")
+            px = Pixels(width=w, height=h, cell=float(cell), palette=pal)
+            if disegno is not None and source is None:
+                disegno = pxa.traduci(px, disegno, palette)
+            elif palette:
+                px.palette.update(pxa.tavolozza(palette))
+            if disegno:
+                pxa.incolla(px, disegno)
+        except pxa.PixelError as exc:
+            raise EditError(str(exc)) from exc
+        with self._edit():
+            ly = Layer(id=new_id("L"), type="pixel", name=self._nome(name or "Pixel art"), pixels=px)
+            if bbox:
+                ly.x, ly.y = float(bbox[0]), float(bbox[1])
+            else:
+                ly.x = (W - w * px.cell) / 2
+                ly.y = (H - h * px.cell) / 2
+            if x is not None:
+                ly.x = float(x)
+            if y is not None:
+                ly.y = float(y)
+            self._insert(ly, index, above)
+        return self.layer_view(ly)
+
+    def _pixel_layer(self, layer: str | None, edit: bool = True) -> Layer:
+        """Il livello pixel indicato, o senza ``layer`` quello piu' in alto."""
+        if layer is None:
+            ly = next((x for x in reversed(list(self.project.walk())) if x.type == "pixel"), None)
+            if ly is None:
+                raise EditError("no pixel layer: add_pixel_layer first")
+            return self._layer(ly.id, edit)
+        ly = self._layer(layer, edit)
+        if ly.type != "pixel":
+            raise EditError(f"{ly.name or ly.id} is a {ly.type} layer: pixel art goes on a pixel layer "
+                            "(add_pixel_layer)")
+        return ly
+
+    @contextmanager
+    def _pixel_edit(self):
+        """Come ``_edit``, con gli errori della griglia tradotti in EditError."""
+        with self._edit():
+            try:
+                yield
+            except pxa.PixelError as exc:
+                raise EditError(str(exc)) from exc
+
+    def pixel_draw(self, rows: list | str, layer: str | None = None, x: int = 0, y: int = 0,
+                   palette: dict | None = None, over: bool = False) -> dict:
+        """Copia un blocco di ASCII art nella griglia, angolo in alto a sinistra in cella (x, y).
+
+        Ogni carattere e' una cella: un carattere di ``palette`` (o di quella del
+        livello), ``.`` o spazio = vuota. ``over=true``: le celle vuote del blocco
+        lasciano com'e' il disegno sotto (per posare uno sprite su uno sfondo).
+        """
+        ly = self._pixel_layer(layer)
+        with self._pixel_edit():
+            disegno = pxa.traduci(ly.pixels, pxa.blocco(rows), palette)
+            cambiate, fuori = pxa.incolla(ly.pixels, disegno, int(x), int(y), over)
+        return self._pixel_esito(ly, cambiate, fuori)
+
+    def pixel_paint(self, color: str | None = None, layer: str | None = None, cells: list | None = None,
+                    line: list | None = None, rect: list | None = None, ellipse: list | None = None,
+                    flood: list | None = None, replace: str | None = None, filled: bool = True) -> dict:
+        """Colora celle: singole, una linea, un rettangolo, un'ellisse, un secchiello, una sostituzione.
+
+        Coordinate in celle, (0, 0) in alto a sinistra. ``color`` e' un colore o
+        un carattere della tavolozza; vuoto / ``transparent`` cancella.
+        """
+        ly = self._pixel_layer(layer)
+        if all(v is None for v in (cells, line, rect, ellipse, flood, replace)):
+            raise EditError("what to paint? pass cells, line, rect, ellipse, flood or replace")
+        with self._pixel_edit():
+            px = ly.pixels
+            k = pxa.chiave(px, color)
+            cambiate = fuori = 0
+            celle: list[tuple[int, int]] = []
+            if cells is not None:
+                celle += [pxa._cella(c) for c in cells]
+            if line is not None:
+                celle += pxa.celle_linea(line)
+            if rect is not None:
+                celle += pxa.celle_rett(rect, filled)
+            if ellipse is not None:
+                celle += pxa.celle_ellisse(ellipse, filled)
+            if flood is not None:
+                celle += pxa.celle_riempi(px, flood)
+            if celle:
+                cambiate, fuori = pxa.metti(px, celle, k)
+            if replace is not None:
+                cambiate += pxa.sostituisci(px, pxa.chiave(px, replace), k)
+        return self._pixel_esito(ly, cambiate, fuori)
+
+    def _pixel_esito(self, ly: Layer, cambiate: int, fuori: int) -> dict:
+        out: dict[str, Any] = {"layer": ly.id, "changed": cambiate, "filled": pxa.piene(ly.pixels),
+                               "palette": dict(ly.pixels.palette)}
+        if fuori:
+            out["outside"] = fuori
+        return out
+
+    def pixel_read(self, layer: str | None = None, box: list | None = None) -> dict:
+        """La griglia come testo: righe, tavolozza, quante celle per colore."""
+        ly = self._pixel_layer(layer, edit=False)
+        px = ly.pixels
+        try:
+            rows = pxa.leggi(px, box)
+        except pxa.PixelError as exc:
+            raise EditError(str(exc)) from exc
+        out: dict[str, Any] = {"layer": ly.id, "grid": [px.width, px.height], "cell": px.cell,
+                               "palette": dict(px.palette), "used": pxa.usati(px), "rows": rows}
+        if box is not None:
+            out["box"] = list(pxa._box(box))
+        return out
+
+    def set_pixels(self, layer: str | None = None, width: int | None = None, height: int | None = None,
+                   anchor: str = "top_left", cell: float | None = None, palette: dict | None = None,
+                   clear: bool = False) -> dict:
+        """Griglia e tavolozza di un livello pixel.
+
+        ``width``/``height`` cambiano le celle senza scalare il disegno (``anchor``
+        dice dove resta). ``cell`` cambia la grandezza delle celle sulla tela.
+        ``palette={char: colore}`` ricolora tutte le celle di quel carattere (o ne
+        aggiunge uno); ``{char: null}`` lo toglie e svuota le sue celle.
+        ``clear=true`` svuota la griglia.
+        """
+        ly = self._pixel_layer(layer)
+        px = ly.pixels
+        with self._pixel_edit():
+            if clear:
+                px.rows = []
+            if width is not None or height is not None:
+                pxa.ridimensiona(px, width or px.width, height or px.height, anchor)
+            if cell is not None:
+                if cell <= 0:
+                    raise EditError("cell must be positive (document pixels per cell)")
+                px.cell = float(cell)
+            for k, v in (palette or {}).items():
+                if pxa._vuoto(v):
+                    if k in px.palette:
+                        pxa.sostituisci(px, k, pxa.VUOTO)
+                        del px.palette[k]
+                    continue
+                px.palette.update(pxa.tavolozza({k: v}))
+        return self.layer_view(ly)
 
     def remove_stroke(self, layer: str, index: int = -1) -> dict:
         ly = self._layer(layer)
@@ -953,9 +1179,10 @@ class Store:
 
     def apply_look(self, name: str, layer: str | None = None) -> dict:
         """Un look della libreria: come regolazione in cima, o come effetti su un livello."""
-        if name not in presets.LOOKS:
-            raise EditError(f"unknown look {name!r}; available: {', '.join(presets.LOOKS)}")
-        chain = presets.LOOKS[name]["effects"]
+        try:
+            chain = presets.trova(name)["effects"]
+        except ValueError as exc:
+            raise EditError(str(exc)) from exc
         if layer is None:
             return self.add_adjustment(effects=chain, name=name.replace("_", " ").title())
         ly = self._layer(layer)
@@ -1050,7 +1277,7 @@ class Store:
     # ---- tela ------------------------------------------------------------
     def _sposta_tutto(self, dx: float, dy: float) -> None:
         for ly in self.project.walk():
-            if ly.type in ("image", "text", "shape"):
+            if ly.type in PLACED_TYPES:
                 ly.x += dx
                 ly.y += dy
             for st in ly.strokes + (ly.mask.strokes if ly.mask else []):
@@ -1103,7 +1330,7 @@ class Store:
         k = kx
         with self._edit():
             for ly in self.project.walk():
-                if ly.type in ("image", "text", "shape"):
+                if ly.type in PLACED_TYPES:
                     ly.x *= k
                     ly.y *= k
                     ly.scale *= k
@@ -1500,6 +1727,106 @@ class Store:
         except ValueError as exc:
             raise EditError(str(exc)) from exc
         return {"path": str(out), "width": img.width, "height": img.height, "bytes": out.stat().st_size}
+
+    # ---- versioni ------------------------------------------------------------
+    # Undo torna indietro, ma non permette di tenere *due* ritocchi e scegliere.
+    # Una versione e' una copia nominata del documento: gli asset non si
+    # sovrascrivono mai, quindi basta il JSON per ritrovarla intera.
+    def _cartella_versioni(self) -> Path:
+        if self.path:
+            d = Path(self.path).with_name(Path(self.path).stem + ".versions")
+        else:
+            d = self.assets_dir() / "versions"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @staticmethod
+    def _nome_versione(name: str) -> str:
+        pulito = "".join(c if c.isalnum() or c in "-_ " else "_" for c in (name or "")).strip()
+        if not pulito:
+            raise EditError("the version needs a name")
+        return pulito.replace(" ", "_")[:60]
+
+    def _file_versione(self, name: str) -> Path:
+        f = self._cartella_versioni() / f"{self._nome_versione(name)}.json"
+        if not f.exists():
+            nomi = [v["name"] for v in self.snapshots()]
+            raise EditError(f"no version named {name!r}; saved: {', '.join(nomi) or 'none'}")
+        return f
+
+    def snapshot(self, name: str, note: str = "") -> dict:
+        """Salva una versione nominata. Non tocca il documento: niente undo."""
+        f = self._cartella_versioni() / f"{self._nome_versione(name)}.json"
+        dati = self.project.to_dict()
+        dati["_snapshot"] = {"name": name, "note": note.strip(), "time": time.strftime("%Y-%m-%d %H:%M"),
+                             "base_dir": self.base_dir}
+        f.write_text(json.dumps(dati, ensure_ascii=False), encoding="utf-8")
+        return {"name": name, "layers": sum(1 for _ in self.project.walk())}
+
+    def snapshots(self) -> list[dict]:
+        """Le versioni salvate, dalla piu' recente."""
+        out = []
+        for f in sorted(self._cartella_versioni().glob("*.json"), key=lambda p: -p.stat().st_mtime):
+            try:
+                dati = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            meta = dati.get("_snapshot") or {}
+            out.append({"name": meta.get("name", f.stem), "note": meta.get("note", ""),
+                        "time": meta.get("time", ""), "size": [dati.get("width"), dati.get("height")]})
+        return out
+
+    def _progetto_versione(self, name: str) -> Project:
+        dati = json.loads(self._file_versione(name).read_text(encoding="utf-8"))
+        dati.pop("_snapshot", None)
+        return Project.from_obj(dati)
+
+    def restore_snapshot(self, name: str) -> dict:
+        """Riporta il documento a una versione. E' una modifica: si annulla con undo."""
+        nuovo = self._progetto_versione(name)
+        with self._edit():
+            self.project = nuovo
+        return {"restored": name, "layers": sum(1 for _ in self.project.walk())}
+
+    def delete_snapshot(self, name: str) -> dict:
+        self._file_versione(name).unlink()
+        return {"deleted": name}
+
+    def compare_versions(self, a: str, b: str | None = None) -> dict:
+        """Cosa cambia fra due versioni (o fra una versione e il documento attuale):
+        livelli aggiunti, tolti, modificati, e quanto cambiano i pixel."""
+        pa = self._progetto_versione(a)
+        pb = self.project if b is None else self._progetto_versione(b)
+        eb = "current" if b is None else b
+
+        def indice(p: Project) -> dict[str, dict]:
+            return {ly.id: {k: v for k, v in to_dict(ly).items() if k != "children"} for ly in p.walk()}
+
+        ia, ib = indice(pa), indice(pb)
+        nomi = {**{k: v.get("name") for k, v in ia.items()}, **{k: v.get("name") for k, v in ib.items()}}
+        cambiati = []
+        for k in sorted(set(ia) & set(ib)):
+            diversi = sorted(c for c in set(ia[k]) | set(ib[k]) if ia[k].get(c) != ib[k].get(c))
+            if diversi:
+                cambiati.append({"layer": nomi[k], "id": k, "fields": diversi})
+        out = {
+            "a": a, "b": eb,
+            "size": {a: [pa.width, pa.height], eb: [pb.width, pb.height]},
+            "added": [nomi[k] for k in ib if k not in ia][:20],
+            "removed": [nomi[k] for k in ia if k not in ib][:20],
+            "changed": cambiati[:20],
+        }
+        # differenza vista: le due immagini piccole, alla stessa misura
+        try:
+            ra = render.render(pa, self.base_dir, scale=min(1.0, 256 / max(pa.width, pa.height))).convert("RGB")
+            rb = render.render(pb, self.base_dir, scale=min(1.0, 256 / max(pb.width, pb.height))).convert("RGB")
+            rb = rb.resize(ra.size)
+            diff = np.abs(np.asarray(ra, np.int16) - np.asarray(rb, np.int16))
+            out["pixel_change_pct"] = round(float(diff.mean()) / 255 * 100, 2)
+        except (OSError, KeyError, ValueError):
+            pass
+        out["same"] = not (out["added"] or out["removed"] or out["changed"]) and             out["size"][a] == out["size"][eb]
+        return out
 
 
 def asarray(img: Image.Image) -> np.ndarray:

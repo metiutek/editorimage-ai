@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("look", help="apply a look")
     p.add_argument("project")
-    p.add_argument("name", choices=list(presets.LOOKS))
+    p.add_argument("name", help="a look name: pedit looks lists them")
     p.add_argument("--layer")
     p.set_defaults(fn=cmd_look)
 

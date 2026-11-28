@@ -3,9 +3,19 @@
 Un look non e' una scatola chiusa: applicato diventa effetti normali (o un
 livello di regolazione), quindi ogni parametro resta modificabile e un Ctrl+Z
 lo toglie tutto.
+
+Oltre a quelli qui sotto ci sono i look dell'utente, in ``~/.pedit/looks.json``
+(``PEDIT_HOME``): li crea l'agente con ``create_look`` o la UI salvando gli
+effetti di un livello. Sono l'equivalente degli stili personali di vedit: un
+gusto ricorrente diventa un nome. Stanno sulla macchina, non nel documento.
 """
 
 from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
 
 LOOKS: dict[str, dict] = {
     "cinematic": {
@@ -56,6 +66,85 @@ LOOKS: dict[str, dict] = {
 }
 
 
+MAX_EFFETTI = 24
+
+
+def _file() -> Path:
+    return Path(os.environ.get("PEDIT_HOME") or (Path.home() / ".pedit")) / "looks.json"
+
+
+def utente() -> dict[str, dict]:
+    """I look salvati dall'utente; un file rotto vale come vuoto."""
+    try:
+        dati = json.loads(_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in dati.items() if isinstance(v, dict) and isinstance(v.get("effects"), list)}
+
+
+def tutti() -> dict[str, dict]:
+    """Quelli pronti e quelli dell'utente; un nome dell'utente non copre uno pronto."""
+    return {**{k: {**v, "user": True} for k, v in utente().items() if k not in LOOKS}, **LOOKS}
+
+
+def trova(name: str) -> dict:
+    looks = tutti()
+    if name not in looks:
+        raise ValueError(f"unknown look {name!r}; available: {', '.join(looks)}")
+    return looks[name]
+
+
+def nome_valido(name: str) -> str:
+    n = re.sub(r"[^a-z0-9_]+", "_", (name or "").strip().lower()).strip("_")[:40]
+    if not n:
+        raise ValueError("the look needs a name (letters, digits, _)")
+    return n
+
+
+def salva(name: str, effects: list[dict], desc: str = "") -> dict:
+    """Crea o aggiorna un look dell'utente. Gli effetti si validano qui: un look
+    rotto si scopre adesso, non quando lo si applica."""
+    from . import effects as fx
+
+    n = nome_valido(name)
+    if n in LOOKS:
+        raise ValueError(f"{n!r} is a built-in look: choose another name")
+    if not effects:
+        raise ValueError("a look needs at least one effect")
+    if len(effects) > MAX_EFFETTI:
+        raise ValueError(f"at most {MAX_EFFETTI} effects in a look")
+    catena = []
+    for e in effects:
+        if not isinstance(e, dict) or "type" not in e:
+            raise ValueError("each effect is {\"type\": ..., \"params\": {...}}")
+        if fx.REGISTRY.get(e["type"], {}).get("kind") != "filter":
+            raise ValueError(f"{e['type']!r} is not a filter: a look is a chain of filters (no styles)")
+        catena.append({"type": e["type"], "params": fx.validate(e["type"], e.get("params") or {})})
+    dati = utente()
+    dati[n] = {"desc": (desc or "").strip()[:200] or "Your look", "effects": catena}
+    f = _file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_name(f"~{f.name}")
+    tmp.write_text(json.dumps(dati, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
+    return {"name": n, "effects": [e["type"] for e in catena]}
+
+
+def elimina(name: str) -> dict:
+    dati = utente()
+    if name in LOOKS:
+        raise ValueError(f"{name!r} is a built-in look and cannot be deleted")
+    if name not in dati:
+        raise ValueError(f"no look of yours named {name!r}")
+    del dati[name]
+    f = _file()
+    tmp = f.with_name(f"~{f.name}")
+    tmp.write_text(json.dumps(dati, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
+    return {"deleted": name}
+
+
 def describe() -> list[dict]:
-    return [{"name": k, "desc": v["desc"], "effects": [e["type"] for e in v["effects"]]}
-            for k, v in LOOKS.items()]
+    return [{"name": k, "desc": v["desc"], "effects": [e["type"] for e in v["effects"]],
+             **({"user": True} if v.get("user") else {})}
+            for k, v in tutti().items()]

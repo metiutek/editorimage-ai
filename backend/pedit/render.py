@@ -28,7 +28,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from . import effects as fx
-from .model import IMAGE_EXTS, Layer, Project
+from . import pixelart
+from .model import IMAGE_EXTS, PLACED_TYPES, Layer, Project
 
 # --------------------------------------------------------------------------
 # asset su disco (con cache)
@@ -232,6 +233,15 @@ def _shape_image(layer: Layer, k: float) -> tuple[Image.Image, tuple[float, floa
     return img, (sh.w, sh.h)
 
 
+def _pixel_image(layer: Layer, k: float) -> tuple[Image.Image, tuple[float, float]]:
+    """Una cella = un pixel, poi ingrandita senza interpolare: i quadratini restano netti."""
+    px = layer.pixels
+    nat = (px.width * px.cell, px.height * px.cell)
+    img = Image.fromarray(pixelart.to_rgba(px), "RGBA")
+    w, h = max(1, int(round(nat[0] * k))), max(1, int(round(nat[1] * k)))
+    return img.resize((w, h), Image.Resampling.NEAREST), nat
+
+
 def _image_content(layer: Layer, project: Project, base_dir: str | None,
                    k: float) -> tuple[Image.Image, tuple[float, float]]:
     a = project.asset(layer.asset)
@@ -258,6 +268,9 @@ def content_size(layer: Layer, project: Project, base_dir: str | None = None) ->
         w, h = text_size(layer)
     elif layer.type == "shape":
         w, h = layer.shape.w, layer.shape.h
+    elif layer.type == "pixel":
+        px = layer.pixels
+        w, h = px.width * px.cell, px.height * px.cell
     else:
         return float(project.width), float(project.height)
     return w * layer.scale, h * layer.scale
@@ -383,7 +396,8 @@ def _trasforma(img: Image.Image, layer: Layer, native: tuple[float, float], s: f
         img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
     if layer.rotation % 360:
         # positivo = orario, come in Photoshop; PIL ruota in senso antiorario
-        img = img.rotate(-layer.rotation, resample=Image.Resampling.BICUBIC, expand=True)
+        resample = Image.Resampling.NEAREST if layer.type == "pixel" else Image.Resampling.BICUBIC
+        img = img.rotate(-layer.rotation, resample=resample, expand=True)
     cx = (layer.x + native[0] * layer.scale / 2) * s
     cy = (layer.y + native[1] * layer.scale / 2) * s
     canvas = Image.new(mode, (W, H), 0)
@@ -415,7 +429,7 @@ def _mask_array(layer: Layer, project: Project, base_dir: str | None, s: float, 
             if mim.size != (src_a.width, src_a.height):
                 mim = mim.resize((src_a.width, src_a.height), Image.Resampling.BILINEAR)
             mim = mim.crop((cx, cy, cx + cw, cy + ch))
-        if native is not None and content_px is not None and layer.type in ("image", "text", "shape"):
+        if native is not None and content_px is not None and layer.type in PLACED_TYPES:
             mim = mim.resize(content_px, Image.Resampling.BILINEAR)
             im = _trasforma(mim, layer, native, s, W, H, mode="L")
         else:
@@ -583,6 +597,10 @@ def layer_canvas(layer: Layer, project: Project, base_dir: str | None, s: float,
         canvas = _trasforma(img, layer, native, s, W, H)
     elif layer.type == "shape":
         img, native = _shape_image(layer, layer.scale * s)
+        px = img.size
+        canvas = _trasforma(img, layer, native, s, W, H)
+    elif layer.type == "pixel":
+        img, native = _pixel_image(layer, layer.scale * s)
         px = img.size
         canvas = _trasforma(img, layer, native, s, W, H)
     elif layer.type == "fill":

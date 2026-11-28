@@ -14,12 +14,41 @@ export async function api(path, opts = {}) {
   try { data = text ? JSON.parse(text) : null } catch { data = text }
   if (!res.ok) {
     const msg = (data && data.detail) || `HTTP ${res.status}`
-    throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg))
+    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg))
+    err.status = res.status
+    throw err
   }
   return data
 }
 
 export const op = (name, body = {}) => api(`/api/op/${name}`, { body })
+
+// La finestra Apri/Salva del sistema, aperta dal server (finestre.py): percorsi
+// veri. [] se si annulla, null se qui non c'e' (si usa il selettore del browser).
+export async function scegliFile(mode, extra = {}) {
+  try { return (await api('/api/dialogo', { body: { mode, ...extra } })).paths }
+  catch (e) { if (e.status === 501) return null; throw e }
+}
+
+// Il selettore di file del browser: niente percorsi, i file vanno caricati.
+export function fileDalBrowser({ accept = '', multiple = true } = {}) {
+  return new Promise(resolve => {
+    const i = document.createElement('input')
+    i.type = 'file'
+    i.multiple = multiple
+    if (accept) i.accept = accept
+    i.onchange = () => resolve([...(i.files || [])])
+    i.addEventListener('cancel', () => resolve([]))
+    i.click()
+  })
+}
+
+export function carica(path, files, extra = {}) {
+  const fd = new FormData()
+  files.forEach(f => fd.append('files', f))
+  Object.entries(extra).forEach(([k, v]) => fd.append(k, v))
+  return api(path, { body: fd })
+}
 
 // flusso NDJSON della chat: un evento per riga
 export async function chatStream(body, onEvent, signal) {

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from pedit import finestre
 from pedit.store import Store
 
 
@@ -19,6 +20,16 @@ def _home(tmp_path, monkeypatch):
     # porta chiusa: ComfyUI "spento"
     monkeypatch.setenv("PEDIT_COMFY_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("PEDIT_SEGNALAZIONI", str(tmp_path / "SEGNALAZIONI.md"))
+    # skill e server MCP dell'utente: mai quelli veri di chi lancia i test
+    monkeypatch.setenv("PEDIT_HOME_CLAUDE", str(tmp_path / "claude_home"))
+    monkeypatch.setenv("PEDIT_CLAUDE_JSON", str(tmp_path / "claude.json"))
+    monkeypatch.setenv("PEDIT_CLAUDE_DESKTOP", str(tmp_path / "claude_desktop.json"))
+
+    # mai una finestra vera di "Apri file" durante i test
+    def _niente_finestre(*a, **k):
+        raise finestre.NonDisponibile("no dialogs in tests")
+
+    monkeypatch.setattr(finestre, "_esegui", _niente_finestre)
 
 
 @pytest.fixture

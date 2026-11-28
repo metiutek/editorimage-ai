@@ -2,7 +2,7 @@
 // strato SVG in coordinate del documento per selezioni, riquadri e pennellate.
 // Nessun pixel si calcola qui: ogni gesto finisce in un'operazione di Store.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { addPoint, boxArr, findLayer, fitScale, hitLayer, hitLayerDeep, rectFrom, resizeFromCorner } from './util.js'
+import { addPoint, boxArr, cellsOf, findLayer, fitScale, hitLayer, hitLayerDeep, rectFrom, resizeFromCorner } from './util.js'
 
 export default function Canvas({ project, revision, tool, toolOpts, selection, setSelection, selectedId,
   setSelectedId, run, zoom, setZoom, setCursor, onTextAt, onAI, maskMode, clone, setClone }) {
@@ -52,6 +52,8 @@ export default function Canvas({ project, revision, tool, toolOpts, selection, s
 
   const layers = project.layers || []
   const sel = findLayer(layers, selectedId)
+  // pennello e gomma su un livello pixel colorano celle intere
+  const pixelPaint = !maskMode && sel?.type === 'pixel' && !sel.locked && (tool === 'brush' || tool === 'eraser')
 
   const toDoc = e => {
     const r = svgRef.current.getBoundingClientRect()
@@ -112,7 +114,10 @@ export default function Canvas({ project, revision, tool, toolOpts, selection, s
     } else if (d.kind === 'stroke') {
       const target = sel && sel.type === 'paint' && !sel.locked ? sel.id : null
       const o = toolOpts
-      if (tool === 'spot') {
+      if (pixelPaint) {
+        const line = cellsOf(sel, d.points)
+        if (line.length) await run('pixel_paint', { layer: sel.id, line, color: tool === 'eraser' ? 'transparent' : o.color })
+      } else if (tool === 'spot') {
         await onAI('inpaint', { points: d.points, size: o.size, feather: Math.max(2, o.size / 6) }, 'Healing…')
       } else if (tool === 'clone') {
         // allineato: lo spostamento si fissa alla prima pennellata e resta
@@ -170,7 +175,23 @@ export default function Canvas({ project, revision, tool, toolOpts, selection, s
             {live && (tool === 'ellipse' || (tool === 'shape' && toolOpts.shape === 'ellipse')
               ? <ellipse className="live" cx={live.x + live.w / 2} cy={live.y + live.h / 2} rx={live.w / 2} ry={live.h / 2} strokeWidth={1.5 / scale} />
               : <rect className="live" x={live.x} y={live.y} width={live.w} height={live.h} strokeWidth={1.5 / scale} />)}
-            {drag?.kind === 'stroke' && drag.points.length > 0 && (
+            {pixelPaint && sel.box && (() => {
+              const [x, y, w, h] = sel.box, cw = w / sel.grid[0], ch = h / sel.grid[1]
+              // la griglia solo se le celle si vedono: sotto i 4 px a schermo sarebbe un muro grigio
+              const fitta = cw * scale < 4 || ch * scale < 4
+              return <g className="pixel-grid" pointerEvents="none">
+                {!fitta && <>
+                  <defs><pattern id="cells" x={x} y={y} width={cw} height={ch} patternUnits="userSpaceOnUse">
+                    <path d={`M${cw} 0H0V${ch}`} fill="none" strokeWidth={1 / scale} /></pattern></defs>
+                  <rect x={x} y={y} width={w} height={h} fill="url(#cells)" />
+                </>}
+                <rect x={x} y={y} width={w} height={h} fill="none" className="edge" strokeWidth={1.2 / scale} />
+                {drag?.kind === 'stroke' && cellsOf(sel, drag.points).map(([i, j]) => (
+                  <rect key={i + ',' + j} x={x + i * cw} y={y + j * ch} width={cw} height={ch}
+                    fill={tool === 'eraser' ? 'rgba(255,255,255,.5)' : toolOpts.color} />))}
+              </g>
+            })()}
+            {drag?.kind === 'stroke' && drag.points.length > 0 && !pixelPaint && (
               <polyline points={drag.points.map(p => p.join(',')).join(' ')} fill="none"
                 stroke={tool === 'eraser' ? 'rgba(255,255,255,.6)' : tool === 'spot' ? 'rgba(255,80,80,.5)'
                   : tool === 'clone' ? 'rgba(120,200,255,.5)' : maskMode ? (toolOpts.maskOp === 'hide' ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.6)')

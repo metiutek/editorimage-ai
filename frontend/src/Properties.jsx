@@ -167,6 +167,24 @@ export default function Properties({ project, layer, catalog, run, selection, on
         </div>
       </>}
 
+      {layer.type === 'pixel' && <>
+        <h5>Pixel art</h5>
+        <div className="grid2">
+          <Num label="Cols" value={layer.grid[0]} onCommit={width => run('set_pixels', { layer: L, width })} />
+          <Num label="Rows" value={layer.grid[1]} onCommit={height => run('set_pixels', { layer: L, height })} />
+          <Num label="Cell px" value={layer.cell} onCommit={cell => run('set_pixels', { layer: L, cell })} />
+        </div>
+        <div className="palette" title="Changing a color recolors every cell that uses it">
+          {Object.entries(layer.palette || {}).map(([k, c]) => (
+            <label key={k}>{k}<input type="color" value={colorHex(c)}
+              onChange={e => run('set_pixels', { layer: L, palette: { [k]: e.target.value } })} /></label>))}
+        </div>
+        <p className="hint">Brush and eraser paint whole cells. {layer.filled || 0} of {layer.grid[0] * layer.grid[1]} cells filled.</p>
+        <div className="row">
+          <button onClick={() => run('set_pixels', { layer: L, clear: true })}>Clear</button>
+        </div>
+      </>}
+
       {layer.type === 'fill' && <>
         <h5>Fill</h5>
         <label className="numfield wide"><span>Kind</span>
@@ -214,7 +232,7 @@ export default function Properties({ project, layer, catalog, run, selection, on
           <button onClick={() => run('rasterize_layer', { layer: L })} title="Bake effects and mask into pixels">Rasterize</button>
         </div>
       </>}
-      {['text', 'shape', 'paint'].includes(layer.type) &&
+      {['text', 'shape', 'paint', 'pixel'].includes(layer.type) &&
         <button onClick={() => run('rasterize_layer', { layer: L })}>Rasterize</button>}
 
       <h5>Effects</h5>

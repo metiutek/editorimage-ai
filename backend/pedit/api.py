@@ -2,8 +2,8 @@
 
 Nessuna modifica al documento nasce qui: ``/api/op/{nome}`` chiama il metodo
 omonimo di ``Store``, lo stesso che chiamano l'agente MCP e l'assistente.
-Qui ci sono solo trasporto, anteprime in cache e l'attesa delle risposte
-dell'utente (conferma dell'export).
+Qui ci sono solo trasporto, anteprime in cache, la chat salvata accanto al
+documento e l'attesa delle risposte dell'utente (ask_user, conferma dell'export).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
-from . import __version__, ai, analyze, cloud, llm, presets, render
+from . import __version__, ai, analyze, cloud, conversazioni, domande, estensioni, finestre, llm, memoria, presets, render, web
 from . import chat as chat_mod
 from . import effects as fx
 from .model import BLEND_MODES, IMAGE_EXTS, Project
@@ -56,6 +56,8 @@ OPS = {
     "remove_background", "inpaint", "generate_image", "upscale", "auto_enhance", "match_color",
     "group_layers", "add_group", "ungroup", "mask_stroke", "remove_mask_stroke",
     "expand_canvas", "edit_image", "describe_image",
+    "add_pixel_layer", "pixel_draw", "pixel_paint", "set_pixels",
+    "snapshot", "snapshots", "restore_snapshot", "delete_snapshot", "compare_versions",
     "undo", "redo",
 }
 
@@ -68,9 +70,19 @@ class Session:
         self.listeners: set[asyncio.Queue] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.lock = threading.RLock()
+        # conversazione con l'assistente nel formato del motore (tool_use/tool_result
+        # da rimandare intatti) e la stessa come la mostra la chat: insieme si
+        # salvano nell'archivio (conversazioni.py) e tornano quando si riapre il documento
         self.chat: dict = {}
+        self.vista: list[dict] = []
+        self.chat_id: str = conversazioni.nuovo_id()
+        # il file a cui appartiene la conversazione: il documento o la foto aperta
+        self.chat_doc: str | None = None
+        self.turno = threading.Event()   # un turno della chat in corso
+        # "ferma" premuto nella chat: il turno in corso si interrompe al primo passo utile
         self.fermo = threading.Event()
-        self.domande: dict[str, dict] = {}
+        # domanda in attesa di risposta nel browser (ask_user, conferma export)
+        self.domanda: dict | None = None
         self.porta: int | None = None
         self.seq = 0
         self._rev: tuple | None = None
@@ -88,7 +100,10 @@ class Session:
         if self.loop is None:
             return
         for q in list(self.listeners):
-            self.loop.call_soon_threadsafe(q.put_nowait, event)
+            try:
+                self.loop.call_soon_threadsafe(q.put_nowait, event)
+            except RuntimeError:   # ciclo chiuso (server fermato): nessuno ascolta piu'
+                return
 
     def revision(self) -> str:
         """Impronta del contenuto: uno stato e il suo undo ritrovano le stesse anteprime."""
@@ -106,7 +121,9 @@ class Session:
     def state(self) -> dict:
         st = self.store
         return {"project": st.summary("full") if st else None, "path": st.path if st else None,
-                "revision": self.revision(), "seq": self.seq}
+                "revision": self.revision(), "seq": self.seq,
+                # cambia quando cambia documento: la chat ricarica la sua conversazione
+                "chat_id": self.chat_id}
 
     def snapshot(self) -> tuple[Project, str | None]:
         """Copia del documento da renderizzare fuori dal lock."""
@@ -127,11 +144,20 @@ class Session:
 S = Session()
 
 
-def attach(store: Store) -> None:
-    """La UI lavora su questo Store (anche quello dell'agente MCP: open_ui)."""
+def attach(store: Store, origine: str | None = None) -> None:
+    """La UI lavora su questo Store (anche quello dell'agente MCP: open_ui).
+
+    ``origine`` e' il file aperto quando non e' il documento stesso (una foto):
+    riaprendo la stessa foto torna la stessa conversazione."""
+    if S.store is not None and S.store is not store:
+        S.store.on_change = None
+    nuovo = S.store is not store
     S.store = store
     store.on_change = lambda: S.publish({"type": "project"})
-    S.chat.clear()
+    if nuovo and S.turno.is_set():
+        S.chat_doc = store.path or origine   # l'assistente apre un altro documento: la chat lo segue
+    elif nuovo:
+        carica_chat(store.path or origine)   # ogni documento ritrova la sua conversazione
     S.publish({"type": "project"})
 
 
@@ -240,6 +266,7 @@ def state() -> dict:
         "formats": sorted(render.FORMATI),
         "fonts": ["sans", "serif", "mono", "display", "handwriting"],
         "chat": llm.stato(),
+        "dialogo": finestre.disponibile(),
         "ai": ai.status(check_comfy=False),
         "mcp": mcp_url(),
     }
@@ -278,7 +305,7 @@ def project_open(body: PathBody) -> dict:
     if not body.path:
         raise HTTPException(400, "path missing")
     try:
-        attach(Store.open(body.path))
+        attach(Store.open(body.path), origine=body.path)
     except (EditError, OSError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return S.state()
@@ -292,6 +319,8 @@ def project_save(body: PathBody) -> dict:
             path = st.save(body.path)
     except (EditError, OSError) as exc:
         raise HTTPException(400, str(exc)) from exc
+    S.chat_doc = path
+    salva_chat()   # un documento appena salvato si porta dietro la sua chat
     S.publish({"type": "project"})
     return {"path": path, **S.state()}
 
@@ -311,6 +340,12 @@ def op(name: str, body: dict | None = None) -> dict:
         raise HTTPException(404, f"unknown operation: {name}")
     st = S.need()
     try:
+        if name == "add_image" and (body or {}).get("url") and not body.get("asset") and not body.get("path"):
+            # il download fuori dal lucchetto: il resto dell'editor non aspetta la rete
+            try:
+                web.fetch_file(body["url"])
+            except web.WebError as exc:
+                raise EditError(str(exc)) from exc
         with S.lock:
             result = getattr(st, name)(**dict(body or {}))
     except TypeError as exc:
@@ -416,12 +451,35 @@ def ai_status() -> dict:
 
 
 # --------------------------------------------------------------------------
+# web: cercare immagini, leggere una pagina (niente modifiche: per aggiungerne
+# una la UI chiama l'operazione add_image con url)
+# --------------------------------------------------------------------------
+
+
+@app.get("/api/web/images")
+def web_immagini(q: str, source: str = "auto", count: int = 24) -> dict:
+    try:
+        return {"results": web.search(q, count, source), "brave": web.brave_pronto()}
+    except web.WebError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/web/page")
+def web_pagina(url: str) -> dict:
+    try:
+        return web.read_page(url, max_chars=500, max_images=60)
+    except web.WebError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+# --------------------------------------------------------------------------
 # file: sfoglia, importa, carica, esporta
 # --------------------------------------------------------------------------
 
 
 @app.get("/api/browse")
-def browse(path: str | None = None) -> dict:
+def browse(path: str | None = None, tutti: bool = False) -> dict:
+    """Una cartella del disco: immagini e documenti (``tutti``: ogni file, per la chat)."""
     p = Path(path or _cartella_immagini())
     if not p.is_dir():
         p = p.parent if p.parent.is_dir() else Path.home()
@@ -432,13 +490,32 @@ def browse(path: str | None = None) -> dict:
                 continue
             if f.is_dir():
                 voci.append({"name": f.name, "path": str(f), "dir": True})
-            elif f.suffix.lower() in IMAGE_EXTS or f.suffix.lower() == ".json":
+            elif tutti or f.suffix.lower() in IMAGE_EXTS or f.suffix.lower() == ".json":
+                est = f.suffix.lower()
                 voci.append({"name": f.name, "path": str(f), "dir": False,
-                             "kind": "doc" if f.suffix.lower() == ".json" else "image"})
+                             "kind": "doc" if est == ".json" else "image" if est in IMAGE_EXTS else "file"})
     except OSError as exc:
         raise HTTPException(400, str(exc)) from exc
     radici = [f"{d}:\\" for d in "CDEFGH" if os.name == "nt" and Path(f"{d}:\\").exists()] or ["/"]
     return {"path": str(p.resolve()), "parent": str(p.resolve().parent), "entries": voci, "roots": radici}
+
+
+class DialogoBody(BaseModel):
+    mode: str
+    folder: str | None = None
+    name: str | None = None
+
+
+@app.post("/api/dialogo")
+def dialogo(body: DialogoBody) -> dict:
+    """La finestra Apri/Salva del sistema (finestre.py); 501 se qui non c'e'."""
+    cartella = body.folder or (S.store.base_dir if S.store else None) or _cartella_immagini()
+    try:
+        return {"paths": finestre.scegli(body.mode, cartella, body.name)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except finestre.NonDisponibile as exc:
+        raise HTTPException(501, str(exc)) from exc
 
 
 class ImportBody(BaseModel):
@@ -498,35 +575,66 @@ def export(body: ExportBody) -> dict:
 
 
 # --------------------------------------------------------------------------
-# domande all'utente (conferma export dall'agente)
+# domande all'utente (ask_user, conferma export)
 # --------------------------------------------------------------------------
+
+
+def chiedi(lista, timeout: float = 1800.0) -> dict:
+    """Mostra le domande nel browser e aspetta la risposta (o "ferma").
+
+    Blocca chi chiama, quindi va usata da un thread: la chat gira gia' in uno,
+    il server MCP ci passa con anyio.to_thread. Una domanda per volta: e' una
+    persona sola a rispondere.
+    """
+    norm = domande.valida(lista)
+    if not S.listeners:
+        return {"annullata": True, "motivo": "no editor open"}
+    if S.domanda is not None:
+        return {"annullata": True, "motivo": "a question is already waiting for an answer"}
+    qid = uuid.uuid4().hex[:10]
+    evento = threading.Event()
+    S.domanda = {"id": qid, "domande": norm, "evento": evento, "risposte": None}
+    S.publish({"type": "domande", "id": qid, "domande": norm})
+    scadenza = time.time() + timeout
+    try:
+        while not evento.wait(0.25):
+            if S.fermo.is_set():
+                return {"annullata": True, "motivo": "the user stopped the assistant"}
+            if time.time() > scadenza:
+                return {"annullata": True, "motivo": "no answer"}
+        r = S.domanda["risposte"] or {}
+        if r.get("__annulla__"):
+            return {"annullata": True, "motivo": "the user closed the questions without answering"}
+        return {"risposte": r}
+    finally:
+        S.domanda = None
+        S.publish({"type": "domande_chiuse", "id": qid})
 
 
 def conferma_export(path: str, timeout: float = 600) -> bool:
     """L'agente vuole scrivere un file: lo decide l'utente, nel browser."""
     if not S.listeners:
         return False
-    qid = uuid.uuid4().hex[:10]
-    ev = threading.Event()
-    S.domande[qid] = {"event": ev, "answer": False}
-    S.publish({"type": "question", "id": qid, "kind": "export",
-               "text": f"The assistant wants to export the image to {path}. Allow?"})
-    ev.wait(timeout)
-    return bool(S.domande.pop(qid, {}).get("answer"))
+    return domande.approvato(chiedi(domande.conferma_export(path), timeout))
 
 
-class AnswerBody(BaseModel):
-    id: str
-    ok: bool
+@app.get("/api/domanda")
+def domanda_aperta() -> dict:
+    d = S.domanda
+    return {"domanda": {"id": d["id"], "domande": d["domande"]} if d else None}
 
 
-@app.post("/api/answer")
-def answer(body: AnswerBody) -> dict:
-    d = S.domande.get(body.id)
-    if d is None:
-        raise HTTPException(404, "no such question")
-    d["answer"] = body.ok
-    d["event"].set()
+class RispostaBody(BaseModel):
+    risposte: dict
+
+
+@app.post("/api/domanda/{qid}")
+def domanda_rispondi(qid: str, body: RispostaBody) -> dict:
+    d = S.domanda
+    if d is None or d["id"] != qid:
+        raise HTTPException(404, "no pending question with this id")
+    d["risposte"] = body.risposte
+    d["evento"].set()
     return {"ok": True}
 
 
@@ -561,6 +669,101 @@ def llm_stato() -> dict:
     return llm.stato()
 
 
+class RapidoBody(BaseModel):
+    modello: str | None = None
+    sforzo: str | None = None
+
+
+@app.post("/api/llm/rapido")
+def llm_rapido(body: RapidoBody) -> dict:
+    """Modello e sforzo del motore attivo, dal menu della chat: la conversazione resta."""
+    try:
+        return llm.imposta_rapido(body.modello, body.sforzo)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class AccessoBody(BaseModel):
+    accesso: str | None = None
+    server_spenti: list[str] | None = None
+
+
+@app.get("/api/estensioni")
+def estensioni_stato() -> dict:
+    """Skill e server MCP dell'utente che l'assistente puo' usare, e il livello d'accesso."""
+    return {**estensioni.stato(S.store.path if S.store else None), "accesso": llm.carica()["accesso"]}
+
+
+@app.post("/api/estensioni")
+def estensioni_imposta(body: AccessoBody) -> dict:
+    try:
+        llm.imposta_accesso(body.accesso, body.server_spenti)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return estensioni_stato()
+
+
+@app.post("/api/estensioni/collega")
+def estensioni_collega() -> dict:
+    """Collega adesso i server MCP (anche quelli che prima non rispondevano)."""
+    estensioni.GESTORE.collega(estensioni.server_attivi(S.store.path if S.store else None), riprova=True)
+    return estensioni_stato()
+
+
+class MemoriaBody(BaseModel):
+    testo: str
+
+
+@app.get("/api/memoria")
+def memoria_leggi() -> dict:
+    """La memoria comune a tutti i documenti (~/.pedit/MEMORIA.md)."""
+    return {"file": str(memoria.percorso()), "testo": memoria.leggi()}
+
+
+@app.put("/api/memoria")
+def memoria_scrivi(body: MemoriaBody) -> dict:
+    try:
+        out = memoria.sostituisci(body.testo)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {**out, "testo": memoria.leggi()}
+
+
+class LookBody(BaseModel):
+    name: str
+    layer: str | None = None
+    effects: list[dict] | None = None
+    desc: str = ""
+
+
+@app.get("/api/looks")
+def looks() -> dict:
+    return {"looks": presets.describe()}
+
+
+@app.post("/api/looks")
+def look_crea(body: LookBody) -> dict:
+    """Salva un look dell'utente: dai filtri di un livello o da una lista di effetti."""
+    from . import mcp_server as ms
+
+    try:
+        if body.layer:
+            ms._current[0] = S.need()
+        ms.create_look(body.name, body.layer, body.effects, body.desc)
+    except (EditError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return looks()
+
+
+@app.delete("/api/looks/{name}")
+def look_elimina(name: str) -> dict:
+    try:
+        presets.elimina(name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return looks()
+
+
 class LlmBody(BaseModel):
     provider: str
     key: str | None = None
@@ -581,17 +784,157 @@ class ChatBody(BaseModel):
     refs: list[dict] = []
 
 
+def carica_chat(documento: str | None = None) -> None:
+    """L'ultima conversazione su questo documento, o una nuova."""
+    cid = conversazioni.ultima_per(documento)
+    S.chat_doc = documento
+    if cid:
+        stato, vista, _ = conversazioni.carica(cid)
+        S.chat_id, S.chat, S.vista = cid, stato, vista
+    else:
+        S.chat_id, S.chat, S.vista = conversazioni.nuovo_id(), {}, []
+
+
+def salva_chat(cid: str | None = None, stato: dict | None = None, vista: list | None = None) -> None:
+    try:
+        conversazioni.salva(cid or S.chat_id, S.chat_doc, S.chat if stato is None else stato,
+                            S.vista if vista is None else vista)
+    except OSError:
+        pass   # cartella in sola lettura: la chat resta per questa sessione
+
+
+def _in_vista(m: dict, ev: dict) -> None:
+    """Lo stesso turno che costruisce la chat nel browser, per salvarlo."""
+    t = ev.get("type")
+    if t == "text":
+        m["text"] += ev.get("text", "")
+    elif t == "tool":
+        # solo gli argomenti brevi: un elenco di punti intero non serve a rileggere la chat
+        corti = {k: v for k, v in (ev.get("input") or {}).items()
+                 if len(json.dumps(v, ensure_ascii=False, default=str)) <= 300}
+        m["tools"].append({"name": ev.get("name"), "state": "run", "input": corti})
+    elif t in ("tool_done", "tool_error"):
+        for x in reversed(m["tools"]):
+            if x["name"] == ev.get("name") and x["state"] == "run":
+                x["state"] = "ok" if t == "tool_done" else "err"
+                if ev.get("message"):
+                    x["message"] = ev["message"]
+                break
+    elif t == "error":
+        m["error"] = ev.get("message")
+    elif t == "stopped":
+        for x in m["tools"]:
+            if x["state"] == "run":
+                x["state"] = "err"
+        m["note"] = "Stopped. The changes already made stay: Ctrl+Z to undo them."
+
+
+@app.get("/api/chat/storia")
+def chat_storia() -> dict:
+    """La conversazione aperta, come la mostra la chat."""
+    return {"id": S.chat_id, "vista": S.vista, "in_corso": S.turno.is_set()}
+
+
+@app.get("/api/chat/conversazioni")
+def chat_elenco() -> dict:
+    """Tutte le conversazioni salvate, dalla piu' recente."""
+    return {"corrente": S.chat_id, "conversazioni": conversazioni.elenco()}
+
+
+class ConversazioneBody(BaseModel):
+    id: str
+
+
+def _non_durante_un_turno() -> None:
+    if S.turno.is_set():
+        raise HTTPException(409, "the assistant is still working: stop it or wait")
+
+
+@app.post("/api/chat/apri")
+def chat_apri(body: ConversazioneBody) -> dict:
+    """Riprende una conversazione dell'archivio: da qui in poi continua quella."""
+    _non_durante_un_turno()
+    try:
+        stato, vista, documento = conversazioni.carica(body.id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not vista and not stato:
+        raise HTTPException(404, "conversation not found")
+    S.chat_id, S.chat, S.vista = body.id, stato, vista
+    # continua sul documento aperto; senza, resta del suo
+    S.chat_doc = (S.store.path if S.store else None) or documento
+    return chat_storia()
+
+
+@app.delete("/api/chat/conversazioni/{cid}")
+def chat_elimina(cid: str) -> dict:
+    try:
+        if cid == S.chat_id:
+            _non_durante_un_turno()
+            S.chat_id, S.chat, S.vista = conversazioni.nuovo_id(), {}, []
+        conversazioni.elimina(cid)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return chat_elenco()
+
+
+@app.post("/api/chat/allegato")
+async def chat_allegato(files: list[UploadFile] = File(...)) -> dict:
+    """File trascinati o scelti nel browser per la chat: copiati accanto al
+    documento (il browser non da' il percorso), l'assistente li legge da li'."""
+    st = S.need()
+    dest = st.assets_dir() / "chat"
+    dest.mkdir(parents=True, exist_ok=True)
+    out = []
+    for f in files:
+        nome = Path(f.filename or "file").name or "file"
+        target = dest / f"{uuid.uuid4().hex[:6]}_{nome}"
+        with target.open("wb") as fo:
+            shutil.copyfileobj(f.file, fo)
+        out.append({"type": "file", "path": str(target), "name": nome})
+    return {"refs": out}
+
+
 @app.post("/api/chat")
 def chat(body: ChatBody) -> StreamingResponse:
+    """Un turno con l'assistente, in streaming (NDJSON).
+
+    Gli strumenti che modificano passano sotto lo stesso lucchetto della UI: una
+    modifica dell'assistente e una tua non si intrecciano a meta'. Domande,
+    anteprime, ricerche e server MCP esterni restano fuori: aspettano altro.
+    """
     st = S.need()
     S.fermo.clear()
 
+    def run_op(name: str, args: dict):
+        if name in chat_mod.SENZA_LOCK or name.startswith("mcp__"):
+            return chat_mod.execute(st, name, args)
+        with S.lock:
+            return chat_mod.execute(st, name, args)
+
+    if S.turno.is_set():
+        raise HTTPException(409, "the assistant is already working on a message")
+    # la conversazione di questo turno: se nel frattempo se ne apre un'altra, si salva questa
+    cid, stato, vista = S.chat_id, S.chat, S.vista
+    risposta: dict = {"role": "assistant", "text": "", "tools": []}
+
     def flusso():
+        S.turno.set()   # qui e non prima: un flusso mai partito non lo lascerebbe acceso
         try:
-            for ev in chat_mod.run(st, S.chat, body.question, body.refs, mcp_url(), S.fermo.is_set):
-                yield json.dumps(ev, ensure_ascii=False) + "\n"
+            precedente = conversazioni.testo(vista)
+            vista.append({"role": "user", "text": body.question, "refs": body.refs})
+            vista.append(risposta)
+            salva_chat(cid, stato, vista)   # la domanda resta anche se il turno si interrompe
+            for ev in chat_mod.run(st, stato, body.question, body.refs, mcp_url(), S.fermo.is_set,
+                                   run_op=run_op, precedente=precedente):
+                _in_vista(risposta, ev)
+                yield json.dumps(ev, ensure_ascii=False, default=str) + "\n"
         except Exception as exc:  # noqa: BLE001 - l'errore va nella chat, non nel log del server
+            risposta["error"] = str(exc)
             yield json.dumps({"type": "error", "message": str(exc)}) + "\n"
+        finally:
+            S.turno.clear()
+            salva_chat(cid, stato, vista)
 
     return StreamingResponse(flusso(), media_type="application/x-ndjson")
 
@@ -604,8 +947,12 @@ def chat_stop() -> dict:
 
 @app.post("/api/chat/reset")
 def chat_reset() -> dict:
-    S.chat.clear()
-    return {"ok": True}
+    """Una conversazione nuova; quella di prima resta nell'archivio."""
+    _non_durante_un_turno()
+    salva_chat()
+    S.chat_id, S.chat, S.vista = conversazioni.nuovo_id(), {}, []
+    S.chat_doc = (S.store.path if S.store else None) or S.chat_doc
+    return {"ok": True, "id": S.chat_id}
 
 
 # --------------------------------------------------------------------------

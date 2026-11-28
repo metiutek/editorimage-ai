@@ -33,7 +33,7 @@ inventarti una diagnosi.
 
 ```bash
 pedit doctor                        # cosa c'e': rembg, OpenCV, ComfyUI, font, UI compilata
-pytest                              # ~180 test, ~25 s, niente rete ne' modelli
+pytest                              # ~250 test, ~35 s, niente rete ne' modelli
 cd frontend && npm run build && npm test
 ```
 
@@ -49,19 +49,28 @@ dallo stesso codice.
 
 ```
 backend/pedit/
-  model.py       documento: livelli (image, text, shape, fill, adjustment, paint, group), maschere, effetti, asset
+  model.py       documento: livelli (image, text, shape, fill, adjustment, paint, pixel, group), maschere, effetti, asset
   effects.py     registro filtri/stili: parametri, validazione, funzioni numpy
+  pixelart.py    griglie di pixel art: righe di caratteri + tavolozza, linee, forme, secchiello, pixelare
   render.py      livello -> tela del documento: filtri -> maschera -> stili -> opacita' -> fusione
   store.py       tutte le modifiche + undo/redo + salvataggio atomico
-  presets.py     look gia' tarati (catene di filtri)
+  presets.py     look gia' tarati (catene di filtri) + look dell'utente in ~/.pedit/looks.json
   ai.py          scontorno, riempimento, generazione, image-to-image, upscale, con ripieghi
   cloud.py       modelli in rete con la chiave dell'utente (OpenAI, Gemini, Stability, OpenRouter,
                  Replicate, Anthropic, Ollama, compatibili OpenAI); tutto l'HTTP passa da _http
+  web.py         ricerca web (Wikipedia, Brave) e di immagini (Openverse, Wikimedia, Brave), lettura di
+                 pagine, download solo verso indirizzi pubblici; HTTP solo da web._http (sostituita nei
+                 test). La chiave Brave sta in cloud come le altre. Niente scraping di motori di ricerca
   comfy.py       client ComfyUI (workflow in formato API)
   analyze.py     misure (stats), correzione automatica (suggest_enhance), revisione (review)
   mcp_server.py  strumenti MCP          api.py  REST/WebSocket + /mcp per la UI
   chat.py        assistente: i suoi strumenti SONO quelli MCP (stessi schemi)
-  llm.py         motori: Claude Code, Anthropic, compatibili OpenAI
+  llm.py         motori: Claude Code, Anthropic, compatibili OpenAI; livello d'accesso e sforzo
+  estensioni.py  skill e server MCP dell'utente per i modelli via API (Claude Code li carica da se')
+  memoria.py     memoria fra i documenti (~/.pedit/MEMORIA.md): remember / forget / memory
+  conversazioni.py archivio delle chat in ~/.pedit/chat/<id>.json, ognuna legata al suo documento/foto
+  finestre.py    finestra Apri/Salva del sistema (tkinter in un processo a parte); nei test non si apre mai
+  domande.py     forma delle domande all'utente (ask_user, conferma export); l'attesa sta in api.chiedi
   cli.py         riga di comando
 frontend/src/    React + Vite: Canvas (SVG sopra il render del server), Layers, Properties, Chat
 ```
@@ -88,6 +97,10 @@ Scelte non ovvie:
   mai scorrendo solo `project.layers`. `pass_through` (predefinito dei gruppi) compone i figli su cio'
   che sta sotto; gli altri modi isolano il gruppo. `index_of` e' la posizione nella *sua* lista.
 - **Maschere di ritaglio** (`clip`): la base e i clip sopra sono una serie (`render._componi`).
+- **Pixel art come testo**: `Pixels.rows` e' una stringa per riga (un carattere per cella, `.` vuota)
+  e `palette` dice il colore di ogni carattere. Il render ingrandisce senza interpolare (`NEAREST`).
+  I caratteri scelti da chi disegna restano suoi: rileggendo con `pixel_read` ritrova la sua ASCII art.
+  Coordinate di `pixel_paint`/`pixel_draw` in celle, non in pixel del documento.
 - **Pennellate ovunque vettoriali**: maschere dipinte (`Mask.strokes`, in pixel del documento) e timbro
   clone (`Stroke.clone`, copia dal composito sotto il livello: per questo `layer_canvas` riceve `sotto`).
 - **IA in rete solo se scelta**: `backend="auto"` usa un servizio a pagamento solo se l'utente l'ha
@@ -110,7 +123,7 @@ Quando modifichi:
 ## 4. Guidare l'editor da agente (MCP)
 
 ```
-project_create / project_open -> add_image / add_text / add_shape / add_fill
+project_create / project_open -> [search_images ->] add_image(path|url) / add_text / add_shape / add_fill
 -> analyze_image -> auto_enhance / add_adjustment / apply_look
 -> set_mask / remove_background / inpaint -> preview -> review_image -> export_image
 ```
@@ -128,6 +141,19 @@ project_create / project_open -> add_image / add_text / add_shape / add_fill
   stdio, sullo stesso `Store`.
 - **L'export non e' una decisione dell'agente**: con l'editor aperto `export_image` chiede
   conferma nel browser (`api.conferma_export`) e senza un si' non scrive.
+- **Versioni**: `snapshot` / `restore_snapshot` / `compare_versions` sono metodi di `Store`; i file
+  stanno in `<documento>.versions/` (o nella cartella scratch se il documento non e' salvato).
+  Il ripristino e' una modifica normale: si annulla con undo.
+- **Domande e memoria**: `ask_user` e la conferma dell'export passano da `api.chiedi` (una domanda
+  per volta, evento `domande` sul WebSocket, risposta su `/api/domanda/{id}`); senza browser
+  collegato l'agente chiede nella conversazione. La memoria entra in `project_create`/`project_open`
+  e nel contesto della chat; l'ultima chat del documento (o della foto aperta) si carica in
+  `api.attach` e si salva a ogni turno nell'archivio `~/.pedit/chat/`; `/api/chat/conversazioni`,
+  `/api/chat/apri` e `/api/chat/reset` (che archivia, non cancella) fanno la cronologia.
+- **Livelli d'accesso** dell'assistente (`llm.ACCESSI`): `editor` isola Claude Code
+  (`--strict-mcp-config`), `estensioni` carica skill/MCP/plugin/Chrome con `--permission-mode auto`,
+  `completo` toglie i permessi. Nei test `PEDIT_HOME_CLAUDE`, `PEDIT_CLAUDE_JSON` e
+  `PEDIT_CLAUDE_DESKTOP` puntano a cartelle vuote: mai la configurazione vera di chi li lancia.
 - `report_issue` annota cio' che non va in `SEGNALAZIONI.md` (radice della repo da un clone,
   altrimenti `~/.pedit/`). Chi modifica la repo parte da li'.
 

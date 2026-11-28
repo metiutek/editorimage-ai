@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, connectEvents, op } from './api.js'
+import { api, carica, connectEvents, fileDalBrowser, op, scegliFile } from './api.js'
 import Canvas, { clampZoom } from './Canvas.jsx'
 import Chat from './Chat.jsx'
-import { AIPrompt, AIServices, Browse, Describe, Expand, Export, NewDoc, Question } from './Dialogs.jsx'
+import { AIPrompt, AIServices, Browse, Describe, Expand, Export, NewDoc, Questions, WebImages } from './Dialogs.jsx'
 import Icon from './Icons.jsx'
 import Layers from './Layers.jsx'
 import Properties from './Properties.jsx'
+import Versions from './Versions.jsx'
 import { findLayer, titleCase } from './util.js'
 
 const TOOLS = [
@@ -53,9 +54,12 @@ export default function App() {
   useEffect(() => {
     api('/api/state').then(s => { apply(s); setLlm(s.chat) }).catch(e => setErr(e.message))
     api('/api/ai/services').then(setServices).catch(() => {})
+    // una domanda gia' aperta prima che la pagina si caricasse
+    api('/api/domanda').then(r => r?.domanda && setQuestion(r.domanda)).catch(() => {})
     return connectEvents(ev => {
       if (ev.type === 'project') api('/api/project').then(apply).catch(() => {})
-      if (ev.type === 'question') setQuestion(ev)
+      if (ev.type === 'domande') setQuestion(ev)
+      if (ev.type === 'domande_chiuse') setQuestion(q => (q && q.id === ev.id ? null : q))
     })
   }, [apply])
 
@@ -64,7 +68,7 @@ export default function App() {
   const selLayer = findLayer(layers, selectedId)
   const openDialog = (name, data = null) => { setDialogData(data); setDialog(name) }
   // pennello sulla maschera: serve un livello selezionato che non sia di pittura
-  const maskMode = !!(opts.onMask && selLayer && selLayer.type !== 'paint')
+  const maskMode = !!(opts.onMask && selLayer && !['paint', 'pixel'].includes(selLayer.type))
   useEffect(() => { if (selectedId && !selLayer) setSelectedId(null) }, [project])
 
   const run = useCallback(async (name, body) => {
@@ -93,32 +97,52 @@ export default function App() {
     try { apply(await api('/api/project/open', { body: { path: paths[0] } })); setDialog(null); setSelection(null); setSelectedId(null) } catch (e) { setErr(e.message) }
   }
   const importPaths = async paths => {
+    setBusy('Importing…')
     try { apply(await api('/api/import', { body: { paths, add: true } })); setDialog(null) } catch (e) { setErr(e.message) }
+    setBusy('')
+  }
+  // file dal browser (trascinati o scelti senza finestra di sistema): si caricano
+  const uploadFiles = async files => {
+    files = files.filter(f => f.type.startsWith('image/'))
+    if (!files.length) return
+    if (!project) await create({ name: files[0].name.replace(/\.[^.]+$/, ''), width: 1920, height: 1080 })
+    setBusy('Importing…')
+    try { apply(await carica('/api/upload', files, { add: '1' })) } catch (er) { setErr(er.message) }
+    setBusy('')
+  }
+  // Apri, Importa, Salva: la finestra di file del sistema (percorsi veri); dove
+  // non c'e', il selettore del browser o l'elenco della cartella
+  const sistema = async (mode, extra) => {
+    if (!st?.dialogo) return null
+    try { return await scegliFile(mode, extra) } catch (e) { setErr(e.message); return [] }
+  }
+  const openFile = async () => {
+    const paths = await sistema('open')
+    if (paths === null) return setDialog('open')
+    if (paths.length) openPath(paths)
+  }
+  const importFile = async () => {
+    const paths = await sistema('import')
+    if (paths === null) return uploadFiles(await fileDalBrowser({ accept: 'image/*' }))
+    if (paths.length) importPaths(paths)
   }
   const save = async () => {
     if (!project) return
     let path = st.path
     if (!path) {
-      const sep = st.home?.includes('\\') ? '\\' : '/'
-      path = window.prompt('Save document as (.json):', `${st.home}${sep}${project.name}.json`)
+      const paths = await sistema('save', { folder: st.home, name: `${project.name}.json` })
+      if (paths === null) {
+        const sep = st.home?.includes('\\') ? '\\' : '/'
+        path = window.prompt('Save document as (.json):', `${st.home}${sep}${project.name}.json`)
+      } else path = paths[0]
       if (!path) return
     }
     try { apply(await api('/api/project/save', { body: { path } })) } catch (e) { setErr(e.message) }
   }
 
-  const onDrop = async e => {
+  const onDrop = e => {
     e.preventDefault()
-    const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'))
-    if (!files.length) return
-    if (!project) {
-      await create({ name: files[0].name.replace(/\.[^.]+$/, ''), width: 1920, height: 1080 })
-    }
-    const fd = new FormData()
-    files.forEach(f => fd.append('files', f))
-    fd.append('add', '1')
-    setBusy('Importing…')
-    try { apply(await api('/api/upload', { body: fd })) } catch (er) { setErr(er.message) }
-    setBusy('')
+    uploadFiles([...(e.dataTransfer?.files || [])])
   }
 
   const onTextAt = p => {
@@ -154,6 +178,15 @@ export default function App() {
   })
 
   const set = (k, v) => setOpts(o => ({ ...o, [k]: v }))
+  // look dell'utente: salvati dai filtri di un livello, valgono in ogni documento
+  const saveLook = async () => {
+    const name = window.prompt(`Save the filters of “${selLayer.name}” as a look named:`)
+    if (!name) return
+    try { const r = await api('/api/looks', { body: { name, layer: selLayer.id } }); setSt(s => ({ ...s, looks: r.looks })) } catch (e) { setErr(e.message) }
+  }
+  const deleteLook = async name => {
+    try { const r = await api(`/api/looks/${encodeURIComponent(name)}`, { method: 'DELETE' }); setSt(s => ({ ...s, looks: r.looks })) } catch (e) { setErr(e.message) }
+  }
   const selBox = selection?.box
 
   return (
@@ -161,13 +194,14 @@ export default function App() {
       <header className="topbar">
         <img src="./logo.svg" alt="" className="logo" /><b className="brand">pedit</b>
         <button onClick={() => setDialog('new')}>New</button>
-        <button onClick={() => setDialog('open')}>Open</button>
+        <button onClick={openFile}>Open</button>
         <button disabled={!project} onClick={save} title="Ctrl+S">Save</button>
         <span className="sep" />
         <button className="icon-btn" disabled={!project?.undo} title="Undo (Ctrl+Z)" onClick={() => run('undo', {})}><Icon name="undo" /></button>
         <button className="icon-btn" disabled={!project?.redo} title="Redo (Ctrl+Y)" onClick={() => run('redo', {})}><Icon name="redo" /></button>
         <span className="sep" />
-        <button disabled={!project} onClick={() => setDialog('import')}><Icon name="image" size={15} /> Import</button>
+        <button disabled={!project} onClick={importFile} title="Add images as layers"><Icon name="image" size={15} /> Import</button>
+        <button disabled={!project} onClick={() => setDialog('web')} title="Search images on the web, or take them from a page"><Icon name="globe" size={15} /> Web</button>
         <button disabled={!project} onClick={() => setDialog('generate')}><Icon name="sparkle" size={15} /> Generate</button>
         <button disabled={!project} onClick={() => runAI('auto_enhance', {}, 'Enhancing…')}><Icon name="wand" size={15} /> Auto enhance</button>
         <button title="Online AI models: API keys and which model does what" onClick={() => setDialog('services')}><Icon name="gear" size={15} /> AI models</button>
@@ -182,13 +216,14 @@ export default function App() {
           <label>Size <input type="range" min={1} max={400} value={opts.size} onChange={e => set('size', +e.target.value)} /> {opts.size}px</label>
           <label>Hardness <input type="range" min={0} max={1} step={0.05} value={opts.hardness} onChange={e => set('hardness', +e.target.value)} /></label>
           <label>Opacity <input type="range" min={0.05} max={1} step={0.05} value={opts.opacity} onChange={e => set('opacity', +e.target.value)} /></label>
-          {selLayer && selLayer.type !== 'paint' && <label title="Paint on the selected layer's mask instead of pixels">
+          {selLayer && !['paint', 'pixel'].includes(selLayer.type) && <label title="Paint on the selected layer's mask instead of pixels">
             Paint on <select value={opts.onMask ? 'mask' : 'layer'} onChange={e => set('onMask', e.target.value === 'mask')}>
               <option value="layer">new paint</option><option value="mask">mask of “{selLayer.name}”</option></select></label>}
           {maskMode && tool === 'brush' && <select value={opts.maskOp} onChange={e => set('maskOp', e.target.value)}>
             <option value="hide">hide (black)</option><option value="reveal">reveal (white)</option></select>}
           <span className="hint">{maskMode ? (tool === 'eraser' ? 'Eraser reveals the mask.' : 'Painting the mask: nothing is deleted.')
-            : 'Paints on the selected paint layer, or a new one.'}</span>
+            : selLayer?.type === 'pixel' ? 'Paints whole cells of the pixel layer (size and hardness do not apply).'
+              : 'Paints on the selected paint layer, or a new one.'}</span>
         </> : tool === 'clone' || tool === 'spot' ? <>
           <label>Size <input type="range" min={2} max={400} value={opts.size} onChange={e => set('size', +e.target.value)} /> {opts.size}px</label>
           {tool === 'clone' && <>
@@ -245,7 +280,7 @@ export default function App() {
               <p>A layered image editor that an AI can use for you — and you can always take the mouse back.</p>
               <div className="row">
                 <button className="primary" onClick={() => setDialog('new')}>New document</button>
-                <button onClick={() => setDialog('open')}>Open a photo or document</button>
+                <button onClick={openFile}>Open a photo or document</button>
               </div>
               <p className="hint">…or drop an image here.</p>
             </div>}
@@ -254,7 +289,7 @@ export default function App() {
 
         <aside className="side">
           <div className="tabs">
-            {[['layers', 'Layers'], ['looks', 'Looks'], ['chat', 'Assistant']].map(([id, label]) => (
+            {[['layers', 'Layers'], ['looks', 'Looks'], ['versions', 'Versions'], ['chat', 'Assistant']].map(([id, label]) => (
               <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>))}
           </div>
           {tab === 'layers' && project && <>
@@ -266,16 +301,21 @@ export default function App() {
             <p className="hint">{selLayer ? `Applies to “${selLayer.name}”.` : 'Applies to the whole image as an adjustment layer.'}</p>
             <div className="look-grid">
               {(st.looks || []).map(l => (
-                <button key={l.name} className="look" onClick={() => run('apply_look', { name: l.name, layer: selLayer && selLayer.type !== 'adjustment' ? selLayer.id : null })}>
-                  <b>{titleCase(l.name)}</b><small>{l.desc}</small></button>))}
+                <button key={l.name} className={'look' + (l.user ? ' mine' : '')} onClick={() => run('apply_look', { name: l.name, layer: selLayer && selLayer.type !== 'adjustment' ? selLayer.id : null })}>
+                  <b>{titleCase(l.name)}</b><small>{l.desc}</small>
+                  {l.user && <span className="look-del" title="Delete this look of yours" onClick={e => { e.stopPropagation(); deleteLook(l.name) }}>✕</span>}</button>))}
             </div>
+            {selLayer?.effects?.length > 0 && <button onClick={saveLook} title="Reuse these filters in any document">Save “{selLayer.name}” filters as my look</button>}
             <h5>Adjustment layers</h5>
             <div className="row wrap">
               {(st.effects || []).filter(e => e.kind === 'filter' && e.group === 'color' && e.name !== 'color_match').map(e => (
                 <button key={e.name} onClick={() => run('add_adjustment', { type: e.name }).then(r => r?.result?.id && setSelectedId(r.result.id))}>{titleCase(e.name)}</button>))}
             </div>
           </div>}
-          {tab === 'chat' && <Chat llm={llm} setLlm={setLlm} selection={selection} selectedLayer={selLayer} />}
+          {tab === 'versions' && project && <Versions revision={st.revision} run={run} />}
+          {/* sempre montata: cambiando scheda la conversazione e il turno in corso restano */}
+          <Chat hidden={tab !== 'chat'} llm={llm} setLlm={setLlm} selection={selection} selectedLayer={selLayer}
+            docPath={st?.path} chatId={st?.chat_id} home={st?.home} dialogo={!!st?.dialogo} />
         </aside>
       </div>
 
@@ -292,10 +332,9 @@ export default function App() {
         <a className="credit" href="https://metiu.xyz/" target="_blank" rel="noreferrer">made by metiu.xyz</a>
       </footer>
 
-      {dialog === 'new' && <NewDoc presets={st?.presets} home={st?.home} onCreate={create} onClose={() => setDialog(null)} />}
+      {dialog === 'new' && <NewDoc presets={st?.presets} home={st?.home} dialogo={!!st?.dialogo} onCreate={create} onClose={() => setDialog(null)} />}
       {dialog === 'open' && <Browse mode="open" home={st?.home} onPick={openPath} onClose={() => setDialog(null)} />}
-      {dialog === 'import' && <Browse mode="import" home={st?.home} onPick={importPaths} onClose={() => setDialog(null)} />}
-      {dialog === 'export' && <Export project={project} home={st?.home} formats={st?.formats} onClose={() => setDialog(null)}
+      {dialog === 'export' && <Export project={project} home={st?.home} formats={st?.formats} dialogo={!!st?.dialogo} onClose={() => setDialog(null)}
         onDone={r => { setDialog(null); setErr(`Exported ${r.width}×${r.height} → ${r.path}`) }} />}
       {dialog === 'generate' && <AIPrompt title="Generate image" task="generate" services={services}
         placeholder="a misty pine forest at dawn, cinematic light" hint="Lands on a new layer." onClose={() => setDialog(null)}
@@ -313,8 +352,17 @@ export default function App() {
         onRun={b => { setDialog(null); runAI('expand_canvas', b, 'Expanding…') }} />}
       {dialog === 'describe' && <Describe target={dialogData || {}} services={services} onClose={() => setDialog(null)}
         onSettings={() => setDialog('services')} />}
+      {dialog === 'web' && <WebImages onClose={() => setDialog(null)} onSettings={() => setDialog('services')}
+        onAdd={async b => {
+          // l'errore torna alla finestra, che resta aperta: il messaggio sotto non si vedrebbe
+          setBusy('Downloading…')
+          try { const r = await op('add_image', b); apply(r); if (r?.result?.id) setSelectedId(r.result.id); return null }
+          catch (e) { return e.message } finally { setBusy('') }
+        }} />}
       {dialog === 'services' && <AIServices services={services} onSaved={setServices} onClose={() => setDialog(null)} />}
-      {question && <Question q={question} onAnswer={ok => { api('/api/answer', { body: { id: question.id, ok } }); setQuestion(null) }} />}
+      {question && <Questions key={question.id} q={question} onAnswer={risposte => {
+        api(`/api/domanda/${question.id}`, { body: { risposte } }).catch(() => {}); setQuestion(null)
+      }} />}
     </div>
   )
 }

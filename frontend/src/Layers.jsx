@@ -5,7 +5,7 @@ import { useState } from 'react'
 import Icon from './Icons.jsx'
 import { flatLayers, siblingsOf } from './util.js'
 
-const TIPO = { image: 'image', text: 'text', shape: 'shape', fill: 'fill', adjustment: 'adjust', paint: 'paint', group: 'group' }
+const TIPO = { image: 'image', text: 'text', shape: 'shape', fill: 'fill', adjustment: 'adjust', paint: 'paint', pixel: 'pixel', group: 'group' }
 
 export default function Layers({ project, revision, selectedId, setSelectedId, run }) {
   const [rename, setRename] = useState(null)
@@ -83,6 +83,8 @@ export default function Layers({ project, revision, selectedId, setSelectedId, r
       </div>
       <div className="layer-actions">
         <button title="Paint layer" onClick={() => run('add_paint_layer', {})}><Icon name="paint" size={15} /></button>
+        <button title="Pixel art layer: a grid of cells to paint with the brush"
+          onClick={() => run('add_pixel_layer', {}).then(r => r?.result?.id && setSelectedId(r.result.id))}><Icon name="pixel" size={15} /></button>
         <button title="Fill layer (background)" onClick={() => run('add_fill', { kind: 'solid', color: '#ffffff', index: 0 })}><Icon name="fill" size={15} /></button>
         <button title="Gradient layer" onClick={() => run('add_fill', { kind: 'linear', color: '#1d2b64', color2: '#f8cdda', angle: 180 })}><Icon name="adjust" size={15} /></button>
         <button title={sel ? 'Put the selected layer in a new group' : 'New empty group'}

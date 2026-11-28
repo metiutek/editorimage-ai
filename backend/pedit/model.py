@@ -27,7 +27,9 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
 if _features.check("avif"):
     IMAGE_EXTS.add(".avif")
 
-LAYER_TYPES = ("image", "text", "shape", "fill", "adjustment", "paint", "group")
+LAYER_TYPES = ("image", "text", "shape", "fill", "adjustment", "paint", "pixel", "group")
+# livelli con un contenuto posato sulla tela: x, y, scale, rotazione, ribaltamenti
+PLACED_TYPES = ("image", "text", "shape", "pixel")
 
 # le 27 di Photoshop (``add`` e' il suo Linear Dodge) piu' ``pass_through``,
 # che vale solo per i gruppi: i figli si fondono direttamente con cio' che sta
@@ -114,6 +116,9 @@ class Asset:
     ``generated`` marca i file prodotti dall'editor (maschere IA, toppe di
     riempimento, livelli rasterizzati): stanno nella cartella degli asset del
     documento e si possono cancellare insieme a lui.
+
+    ``source`` ricorda da dove viene un'immagine scaricata dal web (indirizzo,
+    licenza, autore), per poterla citare.
     """
     id: str
     path: str
@@ -121,6 +126,7 @@ class Asset:
     height: int = 0
     name: str = ""
     generated: bool = False
+    source: str = ""
 
 
 @dataclass
@@ -194,6 +200,23 @@ class Fill:
 
 
 @dataclass
+class Pixels:
+    """Pixel art: una griglia ``width`` x ``height`` di celle quadrate di ``cell`` pixel.
+
+    Il contenuto e' testo: ``rows`` ha una stringa per riga, un carattere per
+    cella, e ``palette`` dice di che colore e' ogni carattere. ``.`` e' una
+    cella vuota. Un agente la scrive e la rilegge come ASCII art, senza
+    indovinare coordinate dai pixel; le funzioni sulla griglia stanno in
+    ``pixelart.py``.
+    """
+    width: int = 32
+    height: int = 32
+    cell: float = 16.0
+    palette: dict[str, str] = field(default_factory=dict)
+    rows: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Stroke:
     """Una pennellata: polilinea in pixel del documento.
 
@@ -237,6 +260,7 @@ class Layer:
     shape: Shape | None = None
     fill: Fill | None = None
     strokes: list[Stroke] = field(default_factory=list)
+    pixels: Pixels | None = None
     # filtri e stili (su un livello di regolazione: applicati a cio' che sta sotto)
     effects: list[Effect] = field(default_factory=list)
     mask: Mask | None = None

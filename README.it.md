@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Un editor di foto a livelli gratuito — un'alternativa a Photoshop e GIMP — che un agente IA puo' usare al posto tuo.</strong><br/>
-  Livelli, gruppi, maschere, maschere di ritaglio, 27 metodi di fusione, livelli di regolazione, timbro clone e pennello correttivo,
+  Livelli, gruppi, maschere, maschere di ritaglio, 27 metodi di fusione, livelli di regolazione, timbro clone e pennello correttivo, pixel art,
   piu' riempimento ed espansione generativi, image-to-image, generazione da testo, scontorno e upscale —
   in locale o con la tua API key di OpenAI, Gemini, Stability AI, Replicate o OpenRouter.
 </p>
@@ -66,10 +66,14 @@ livello di regolazione, lo scontorno IA e' una *maschera*, la rimozione di un og
 
 | | |
 |---|---|
-| **Un agente modifica davvero** | 62 strumenti MCP che sono le *stesse* operazioni dei pulsanti: livelli e gruppi, maschere di ritaglio, maschere dipinte, trasformazioni, 33 filtri e stili, 27 metodi di fusione, look, timbro clone, ritaglio, ridimensionamento, IA, export. |
+| **Un agente modifica davvero** | 82 strumenti MCP che sono le *stesse* operazioni dei pulsanti: livelli e gruppi, maschere di ritaglio, maschere dipinte, trasformazioni, 33 filtri e stili, 27 metodi di fusione, look, timbro clone, pixel art, ritaglio, ridimensionamento, IA, ricerca sul web, export. |
+| **Pixel art, cella per cella** | Un livello pixel e' una griglia di celle salvata come testo: `add_pixel_layer(rows=["..aa..", ".abba."], palette={…})` disegna uno sprite in un colpo, `pixel_paint` colora celle, linee, rettangoli, ellissi e riempimenti a secchiello, `pixel_read` restituisce la griglia come ASCII art cosi' l'agente controlla cio' che ha disegnato, e `preview(layer=…, grid=true)` numera le celle. `source=<livello>` riduce una foto a pochi colori; cambiare una voce della tavolozza ricolora tutto lo sprite. Nell'editor il pennello dipinge celle intere. |
 | **L'agente vede cosa ha fatto** | `preview` restituisce l'immagine renderizzata vera (con griglia di coordinate, o ingrandita su un riquadro). `analyze_image` misura esposizione, pixel bruciati, dominante, nitidezza. |
 | **Controlla il proprio lavoro** | `review_image` segnala testi tagliati o illeggibili sullo sfondo, livelli fuori tela, alte luci bruciate, immagini ingrandite — ognuno con lo strumento che lo sistema. |
 | **IA in locale, o in rete con la tua chiave** | Scontorno (rembg/ONNX), rimozione oggetti e pennello correttivo al volo (OpenCV o ripiego numpy) e — con [ComfyUI](https://github.com/comfyanonymous/ComfyUI) o un servizio in rete — generazione da testo, image-to-image, riempimento ed espansione generativi, upscale con modello. Servizi con la tua API key: OpenAI (GPT Image), Google Gemini (Nano Banana), Stability AI, OpenRouter, Replicate (FLUX…), qualunque endpoint compatibile OpenAI; image-to-text con Gemini, OpenAI, Claude o un modello di visione locale di Ollama. |
+| **Anche il web** | `search_images` cerca foto con licenza libera su Openverse e Wikimedia Commons (senza chiave) — o ovunque con la tua chiave Brave Search — e mostra all'agente i provini numerati; `add_image(url=…)` scarica quella scelta in un livello e ne ricorda indirizzo, licenza e autore. `web_search` cerca informazioni (Wikipedia senza chiave, tutto il web con Brave) e `read_webpage` legge una pagina qualunque e ne elenca le immagini. Il pulsante **Web** fa lo stesso a mano. Solo indirizzi pubblici http(s), con un tetto alla dimensione. |
+| **Si ricorda di te, e chiede** | `remember` tiene le tue preferenze (misure abituali, colori e font di marca, look che ami o odi) in `~/.pedit/MEMORIA.md`, e ogni documento nuovo parte da li'. `ask_user` mostra nell'editor domande con opzioni da cliccare per le scelte che spettano a te, e ogni export aspetta il tuo si'. Ogni conversazione resta in `~/.pedit/chat/`, anche per una foto mai salvata: riaprendo il documento l'assistente sa dove eravate rimasti, o riprendi qualunque chat dalla cronologia. Scrivi `@` nella chat per menzionare un file. |
+| **Versioni e look tuoi** | `snapshot` tiene una versione nominata prima di provare un'altra strada; `compare_versions` dice quali livelli sono cambiati e quanta parte dell'immagine (o le mostra affiancate); `restore_snapshot` torna indietro, con undo. `create_look` trasforma i filtri di un livello in un look tuo, da usare in ogni documento. |
 | **Stesso documento, stessi pixel** | Il documento e' un file JSON e il render ne e' una funzione pura: anteprima, immagine dell'agente e file esportato escono dallo stesso codice. |
 
 ## Guidarlo da un agente (MCP)
@@ -82,10 +86,45 @@ claude mcp add --transport http pedit-live http://127.0.0.1:8770/mcp/
 claude mcp add pedit -- uvx pedit-mcp
 ```
 
-Flusso tipico: `project_create / project_open(foto) → add_image / add_text → analyze_image →
+Flusso tipico: `project_create / project_open(foto) → [search_images →] add_image / add_text → analyze_image →
 auto_enhance / add_adjustment → apply_look → remove_background / set_mask / inpaint → preview →
-review_image → export_image`. `batch` applica tante modifiche in una chiamata atomica con un solo
+review_image → export_image`; per la pixel art `add_pixel_layer → pixel_draw / pixel_paint → pixel_read`.
+`batch` applica tante modifiche in una chiamata atomica con un solo
 undo. Le regole di ritocco viaggiano nelle istruzioni del server.
+
+## Pixel art
+
+Un livello pixel e' una griglia di celle salvata come testo: una stringa per riga, un carattere per
+cella, e una tavolozza che dice il colore di ogni carattere (`.` e' una cella vuota). L'agente la
+scrive come ASCII art e la rilegge con `pixel_read`, senza indovinare le celle dai pixel.
+
+```text
+add_pixel_layer(width=16, height=16,
+                rows=["....kkkk....",
+                      "...kyyyyk...",
+                      "..kyykkyyk..",
+                      "..kyyyyyyk..",
+                      "...kyrryk...",
+                      "....kkkk...."],
+                palette={"k": "#1a1c2c", "y": "#ffcd75", "r": "#b13e53"})
+pixel_paint(color="#29adff", rect=[0, 14, 16, 2])        # celle, non pixel
+pixel_paint(color="#ffffff", ellipse=[10, 0, 6, 4], filled=false)
+set_pixels(palette={"y": "#a7f070"})                     # cambio di tavolozza: cambiano tutte le "y"
+preview(layer="Pixel art", grid=true)                    # celle numerate sull'immagine
+```
+
+| Strumento | Cosa fa |
+|---|---|
+| `add_pixel_layer` | una griglia di `width` × `height` celle, ognuna di `cell` pixel del documento (predefinito: grandi quanto basta per stare nella tela, centrate). `rows` + `palette` la disegnano subito; `source=<livello>` riduce una foto a `colors` colori |
+| `pixel_draw` | incolla ASCII art nella cella `x, y`; `over=true` lascia cio' che sta sotto le celle vuote (uno sprite su una scena) |
+| `pixel_paint` | `cells`, `line` (senza buchi), `rect`, `ellipse` (`filled=false` = contorno di una cella), `flood` (secchiello), `replace` (ricolora); `color="transparent"` cancella |
+| `pixel_read` | la griglia come testo, la tavolozza e quante celle usano ogni colore |
+| `set_pixels` | aggiunge o toglie celle senza scalare il disegno (`anchor`), cambia la grandezza delle celle, modifica la tavolozza, `clear` |
+
+Le celle si disegnano senza interpolare: restano nette a qualunque zoom e nell'export; con `cell`
+intero i quadratini sono esatti. Nell'editor il pulsante a griglia nel pannello livelli aggiunge un
+livello pixel: con il livello selezionato pennello e gomma dipingono celle intere sopra una griglia
+visibile, e la tavolozza nelle proprieta' ricolora il disegno.
 
 ## Riga di comando
 
@@ -104,7 +143,7 @@ pedit export poster.json poster.jpg --quality 90
 | `ai` | `rembg` + `onnxruntime` (scontorno, modelli scaricati al primo uso) e OpenCV (rimozione oggetti migliore) |
 | `chat` | `anthropic` — l'assistente con una chiave Anthropic (gli altri motori non vogliono niente) |
 | ComfyUI | non e' un pacchetto pip: avvialo in locale (`127.0.0.1:8188`) e si accendono `generate_image`, `edit_image`, `inpaint(prompt=…)`, `expand_canvas` e `upscale` con modello |
-| Modelli in rete | nemmeno loro: incolla una API key in *AI models* (o `OPENAI_API_KEY`, `GEMINI_API_KEY`, `STABILITY_API_KEY`, `OPENROUTER_API_KEY`, `REPLICATE_API_TOKEN`, `ANTHROPIC_API_KEY`) e passa `backend=<servizio>`, oppure rendine uno il predefinito di `auto` |
+| Modelli in rete | nemmeno loro: incolla una API key in *AI models* (o `OPENAI_API_KEY`, `GEMINI_API_KEY`, `STABILITY_API_KEY`, `OPENROUTER_API_KEY`, `REPLICATE_API_TOKEN`, `ANTHROPIC_API_KEY`) e passa `backend=<servizio>`, oppure rendine uno il predefinito di `auto`. Una chiave Brave Search (`BRAVE_API_KEY`, piano gratuito) allarga gli strumenti web a tutto il web |
 
 ## Test e sviluppo
 

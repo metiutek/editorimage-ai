@@ -47,6 +47,9 @@ dependencies = [
     # numpy e Pillow. Non sono extra, sono l'editor.
     "numpy>=1.24",
     "pillow>=10.0",
+    # immagini dal web (web.py): i suoi certificati accanto a quelli del sistema
+    # (arriva gia' con mcp/httpx, ma lo importiamo noi)
+    "certifi>=2023.7.22",
     # importato direttamente da mcp_server, non solo di rimbalzo da mcp
     "anyio>=4.0",
 ]

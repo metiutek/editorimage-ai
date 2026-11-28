@@ -1,6 +1,6 @@
 // Funzioni pure della UI, senza browser: node test-util.mjs
 import assert from 'node:assert/strict'
-import { addPoint, boxArr, defaultParams, findLayer, fitScale, flatLayers, hitLayer, hitLayerDeep, rectFrom, resizeFromCorner, siblingsOf, stepFor } from './src/util.js'
+import { addPoint, boxArr, cartellaDi, cellAt, cellsOf, daVista, defaultParams, findLayer, fitScale, flatLayers, hitLayer, hitLayerDeep, nomeRif, quando, rectFrom, resizeFromCorner, siblingsOf, stepFor, trovaMenzione } from './src/util.js'
 
 assert.deepEqual(rectFrom({ x: 10, y: 20 }, { x: 4, y: 30 }), { x: 4, y: 20, w: 6, h: 10 })
 assert.deepEqual(boxArr({ x: 1.4, y: 2.6, w: 3, h: 4 }), [1, 3, 3, 4])
@@ -39,5 +39,37 @@ assert.equal(hitLayerDeep(albero, { x: 5, y: 5 }).id, 'a')
 assert.equal(hitLayerDeep(albero, { x: 90, y: 90 }).id, 'z')
 assert.equal(findLayer(albero, 'b').parent, 'g')
 assert.deepEqual(siblingsOf(albero, 'b').map(l => l.id), ['a', 'b'])
+
+// la chat salvata accanto al documento torna come messaggi
+const msgs = daVista([{ role: 'user', text: 'warmer' },
+  { role: 'assistant', text: 'Done.', tools: [{ name: 'apply_look', state: 'ok', input: { name: 'warm' } }, { name: 'preview', state: 'run' }] }])
+assert.deepEqual(msgs.map(m => m.role), ['user', 'tool', 'tool', 'assistant'])
+assert.equal(msgs[2].status, 'err')   // un passo rimasto a meta' non gira piu'
+assert.deepEqual(daVista(undefined), [])
+
+
+// chat: menzioni, riferimenti, date
+assert.deepEqual(trovaMenzione('look at @log', 12), { start: 8, query: 'log' })
+assert.deepEqual(trovaMenzione('@', 1), { start: 0, query: '' })
+assert.equal(trovaMenzione('mail me@home', 12), null)
+assert.equal(trovaMenzione('@done and more', 14), null)
+assert.equal(nomeRif({ type: 'file', path: 'C:\\x\\brief.pdf' }), 'brief.pdf')
+assert.equal(nomeRif({ type: 'layer', name: 'Sky' }), 'Sky')
+assert.equal(nomeRif({ type: 'area', box: [0, 0, 1, 1] }), 'area')
+assert.equal(cartellaDi('/a/b/doc.json'), '/a/b')
+assert.equal(cartellaDi('C:\\a\\doc.json'), 'C:\\a')
+const ora = new Date(2026, 10, 26, 15, 0).getTime()
+assert.equal(quando(ora / 1000 - 10, ora), 'just now')
+assert.equal(quando(ora / 1000 - 600, ora), '10 min ago')
+assert.equal(quando(new Date(2026, 10, 26, 9, 5).getTime() / 1000, ora), '09:05')
+assert.equal(quando(new Date(2026, 10, 3).getTime() / 1000, ora), '3 Nov')
+
+// pixel art: celle sotto il puntatore
+const px = { box: [100, 50, 160, 80], grid: [16, 8] }
+assert.deepEqual(cellAt(px, { x: 100, y: 50 }), [0, 0])
+assert.deepEqual(cellAt(px, { x: 259, y: 129 }), [15, 7])
+assert.equal(cellAt(px, { x: 99, y: 60 }), null)
+assert.equal(cellAt({ box: [0, 0, 10, 10] }, { x: 1, y: 1 }), null)
+assert.deepEqual(cellsOf(px, [[101, 51], [105, 55], [125, 51], [400, 400]]), [[0, 0], [2, 0]])
 
 console.log('test-util ok')

@@ -107,3 +107,71 @@ export function siblingsOf(layers, id) {
   }
   return null
 }
+
+// La conversazione salvata (api._in_vista) nella forma dei messaggi della chat.
+export function daVista(vista) {
+  const out = []
+  for (const t of vista || []) {
+    if (t.role === 'user') { out.push({ role: 'user', text: t.text, refs: t.refs }); continue }
+    for (const x of t.tools || []) out.push({ role: 'tool', name: x.name, input: x.input, status: x.state === 'run' ? 'err' : x.state, error: x.message })
+    if (t.text) out.push({ role: 'assistant', kind: 'text', text: t.text })
+    if (t.error) out.push({ role: 'error', text: t.error })
+    if (t.note) out.push({ role: 'note', text: t.note })
+  }
+  return out
+}
+
+// "@nome" che si sta scrivendo nella chat, al cursore: menzione di un file
+export function trovaMenzione(text, caret) {
+  const m = /(^|\s)@([^\s@]*)$/.exec(text.slice(0, caret))
+  return m ? { start: caret - m[2].length - 1, query: m[2] } : null
+}
+
+// Come si chiama un riferimento nella chat: area, livello, file
+export function nomeRif(r) {
+  if (r?.type === 'file') return r.name || nomeFile(r.path) || 'file'
+  if (r?.type === 'layer') return r.name || 'layer'
+  return r?.type || '?'
+}
+
+export const nomeFile = p => (p || '').split(/[\\/]/).pop()
+
+export function cartellaDi(p) {
+  if (!p) return null
+  const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  return i > 0 ? p.slice(0, i) : null
+}
+
+// Data di una conversazione, in breve: "just now", "12 min ago", "14:03", "3 Nov"
+export function quando(sec, ora = Date.now()) {
+  const d = new Date(sec * 1000)
+  const min = Math.floor((ora - d.getTime()) / 60000)
+  if (min < 1) return 'just now'
+  if (min < 60) return `${min} min ago`
+  const oggi = new Date(ora)
+  if (d.toDateString() === oggi.toDateString()) return d.toTimeString().slice(0, 5)
+  const opz = { day: 'numeric', month: 'short', ...(d.getFullYear() !== oggi.getFullYear() ? { year: 'numeric' } : {}) }
+  return d.toLocaleDateString('en-GB', opz)
+}
+
+// cella [colonna, riga] di un livello pixel sotto il punto del documento, o null se fuori
+export function cellAt(layer, p) {
+  if (!layer?.box || !layer.grid) return null
+  const [x, y, w, h] = layer.box
+  const cx = Math.floor((p.x - x) / (w / layer.grid[0]))
+  const cy = Math.floor((p.y - y) / (h / layer.grid[1]))
+  if (cx < 0 || cy < 0 || cx >= layer.grid[0] || cy >= layer.grid[1]) return null
+  return [cx, cy]
+}
+
+// una pennellata in celle: i punti dentro la griglia, senza ripetere la cella di prima
+// (i buchi fra due celle lontane li chiude il server: pixel_paint line e' una polilinea)
+export function cellsOf(layer, points) {
+  const out = []
+  for (const [x, y] of points) {
+    const c = cellAt(layer, { x, y })
+    const last = out[out.length - 1]
+    if (c && !(last && last[0] === c[0] && last[1] === c[1])) out.push(c)
+  }
+  return out
+}
