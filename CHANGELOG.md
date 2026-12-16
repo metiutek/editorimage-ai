@@ -4,6 +4,11 @@ Le voci più recenti stanno in cima.
 
 ## Non ancora rilasciato
 
+### Corretto
+- **File browser su Windows con un disco illeggibile** (#1): un'unita' con un file system
+  che Windows non riconosce (WinError 1005) faceva rispondere 500 a `/api/browse` fino a Python 3.13.
+  Le unita' si controllano con `os.path.exists`, che in quel caso risponde False.
+
 ### Aggiunto
 - **Pixel art**: livello `pixel`, una griglia di celle salvata come righe di caratteri piu' una
   tavolozza. Strumenti `add_pixel_layer` (anche da `rows`/`palette`, o `source=<livello>` per
