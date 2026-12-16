@@ -105,3 +105,20 @@ def test_group_ops_from_ui(client):
     assert r.json()["project"]["layers"][0]["children"][0]["id"] == a
     assert client.get(f"/api/layer/{a}/thumb").status_code == 200
     assert client.get(f"/api/layer/{g}/thumb").status_code == 200
+
+
+def test_browse_disco_illeggibile(client, tmp_path, monkeypatch):
+    """Un'unita' con file system sconosciuto (WinError 1005) non deve rompere il file browser."""
+    import pathlib
+
+    vero = pathlib.Path.exists
+
+    def exists(self, *a, **k):
+        if len(str(self)) <= 3 and str(self).endswith(":\\"):
+            raise OSError(1005, "The volume does not contain a recognized file system")
+        return vero(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "exists", exists)
+    r = client.get(f"/api/browse?path={tmp_path}")
+    assert r.status_code == 200
+    assert r.json()["roots"]

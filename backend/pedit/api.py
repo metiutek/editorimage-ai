@@ -496,7 +496,9 @@ def browse(path: str | None = None, tutti: bool = False) -> dict:
                              "kind": "doc" if est == ".json" else "image" if est in IMAGE_EXTS else "file"})
     except OSError as exc:
         raise HTTPException(400, str(exc)) from exc
-    radici = [f"{d}:\\" for d in "CDEFGH" if os.name == "nt" and Path(f"{d}:\\").exists()] or ["/"]
+    # os.path.exists e non Path.exists: fino a Python 3.13 Path.exists solleva
+    # OSError (WinError 1005) su un disco con un file system che Windows non legge
+    radici = [f"{d}:\\" for d in "CDEFGH" if os.name == "nt" and os.path.exists(f"{d}:\\")] or ["/"]
     return {"path": str(p.resolve()), "parent": str(p.resolve().parent), "entries": voci, "roots": radici}
 
 
