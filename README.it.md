@@ -41,6 +41,7 @@ pedit ui
 
 Si apre su <http://127.0.0.1:8770>. **Facoltativo — fai ritoccare a Claude Code:**
 `claude mcp add pedit -- pedit-mcp`. Qualcosa non va? `pedit doctor` dice cosa manca.
+Installato dalla repo? `pedit update` porta all'ultima versione.
 
 ---
 

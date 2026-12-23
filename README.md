@@ -49,6 +49,7 @@ pedit ui
 
 The editor opens at <http://127.0.0.1:8770>. **Optional — let Claude Code edit for you:**
 `claude mcp add pedit -- pedit-mcp`. Something wrong? `pedit doctor` says what is missing.
+Installed from the repo? `pedit update` gets the latest version.
 
 ---
 

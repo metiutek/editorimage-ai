@@ -111,6 +111,15 @@ def cmd_doctor(a) -> None:
         print(f"{'ok ' if ok else '-- '} {nome:20} {val}")
 
 
+def cmd_update(a) -> None:
+    from . import aggiorna
+
+    if aggiorna.aggiorna():
+        print("updated: if the editor is open, close it and run pedit ui again")
+    else:
+        print("already up to date")
+
+
 def cmd_ui(a) -> None:
     from . import api
 
@@ -212,6 +221,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8770)
     p.add_argument("--no-browser", action="store_true")
     p.set_defaults(fn=cmd_ui)
+
+    p = sub.add_parser("update", aliases=["upgrade"], help="update pedit to the latest version (repo copy)")
+    p.set_defaults(fn=cmd_update)
 
     a = ap.parse_args(argv)
     try:

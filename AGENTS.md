@@ -71,6 +71,7 @@ backend/pedit/
   conversazioni.py archivio delle chat in ~/.pedit/chat/<id>.json, ognuna legata al suo documento/foto
   finestre.py    finestra Apri/Salva del sistema (tkinter in un processo a parte); nei test non si apre mai
   domande.py     forma delle domande all'utente (ask_user, conferma export); l'attesa sta in api.chiedi
+  aggiorna.py    pedit update: git pull e interfaccia ricompilata se serve
   cli.py         riga di comando
 frontend/src/    React + Vite: Canvas (SVG sopra il render del server), Layers, Properties, Chat
 ```

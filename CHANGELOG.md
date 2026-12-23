@@ -10,6 +10,8 @@ Le voci più recenti stanno in cima.
   Le unita' si controllano con `os.path.exists`, che in quel caso risponde False.
 
 ### Aggiunto
+- **`pedit update`** (o `pedit upgrade`): con l'installazione dalla repo scarica le novita' e ricompila
+  l'interfaccia solo se serve. Con quella da PyPI dice il comando da lanciare.
 - **Pixel art**: livello `pixel`, una griglia di celle salvata come righe di caratteri piu' una
   tavolozza. Strumenti `add_pixel_layer` (anche da `rows`/`palette`, o `source=<livello>` per
   pixelare una foto in pochi colori), `pixel_draw` (incolla ASCII art, `over` per gli sprite),
