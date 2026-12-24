@@ -572,6 +572,13 @@ def set_transform(layer: str, x: float | None = None, y: float | None = None, sc
 
 
 @_strumento()
+def nudge_layers(layers: list[str], dx: float = 0, dy: float = 0, project: str | None = None) -> dict:
+    """Move one or more layers together by (dx, dy) document pixels. Works on groups (everything
+    inside moves) and paint layers too, which set_transform cannot move."""
+    return _store(project).nudge_layers(layers, dx, dy)
+
+
+@_strumento()
 def align_layer(layer: str, h: str | None = "center", v: str | None = "middle", margin: float = 0,
                 project: str | None = None) -> dict:
     """Align to the canvas: h left/center/right, v top/middle/bottom (null = leave), margin in px."""
@@ -876,7 +883,7 @@ async def preview(width: int = 1024, box: list | None = None, layer: str | None 
     layer=<pixel layer> it draws that layer's cells, labelled in cells."""
     s = _store(project)
     width = max(64, min(int(width), 2048))
-    p = s.project
+    p = s.copia()   # si disegna in un altro filo: nel frattempo l'utente puo' modificare
 
     def fai():
         if box is not None:

@@ -17,6 +17,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -48,7 +49,7 @@ FRONTEND = _frontend_dir()
 OPS = {
     "set_document", "import_images", "remove_asset",
     "add_image", "add_text", "add_shape", "add_fill", "add_adjustment", "add_paint_layer",
-    "paint_stroke", "remove_stroke", "set_layer", "set_transform", "align_layer", "set_text",
+    "paint_stroke", "remove_stroke", "set_layer", "set_transform", "nudge_layers", "align_layer", "set_text",
     "set_shape", "set_fill", "move_layer", "duplicate_layer", "remove_layer",
     "add_effect", "update_effect", "remove_effect", "move_effect", "apply_look",
     "set_mask", "update_mask", "remove_mask",
@@ -56,10 +57,16 @@ OPS = {
     "remove_background", "inpaint", "generate_image", "upscale", "auto_enhance", "match_color",
     "group_layers", "add_group", "ungroup", "mask_stroke", "remove_mask_stroke",
     "expand_canvas", "edit_image", "describe_image",
+    "copy_layers", "paste_layers",
     "add_pixel_layer", "pixel_draw", "pixel_paint", "set_pixels",
     "snapshot", "snapshots", "restore_snapshot", "delete_snapshot", "compare_versions",
     "undo", "redo",
 }
+# dentro un blocco (/api/batch) niente che abbia una storia sua o che duri minuti
+OPS_BLOCCO = OPS - {"undo", "redo", "snapshot", "snapshots", "restore_snapshot", "delete_snapshot",
+                    "compare_versions", "describe_image", "generate_image", "edit_image", "expand_canvas",
+                    "inpaint", "upscale", "remove_background"}
+MAX_CACHE = 192 * 1024 * 1024   # byte di anteprime gia' codificate
 
 
 class Session:
@@ -86,7 +93,12 @@ class Session:
         self.porta: int | None = None
         self.seq = 0
         self._rev: tuple | None = None
-        self._cache: dict[tuple, bytes] = {}
+        self._cache: "OrderedDict[tuple, Any]" = OrderedDict()
+        self._cache_lock = threading.Lock()
+        # un'anteprima per volta: mentre una si calcola le richieste superate si accodano,
+        # e quando tocca a loro trovano gia' pronta quella nuova
+        self.lock_render = threading.Lock()
+        self.lock_livelli = threading.Lock()
 
     def need(self) -> Store:
         if self.store is None:
@@ -113,32 +125,62 @@ class Session:
         r = self._rev
         if r and r[0] is st and r[1] is st.project and r[2] == st.version:
             return r[3]
-        blob = json.dumps(st.project.to_dict(), sort_keys=True).encode()
+        # la copia prima del numero di versione: se cambia nel mezzo si rifa' al prossimo giro
+        prj, ver = st.project, st.version
+        blob = json.dumps(st.copia().to_dict(), sort_keys=True).encode()
         rev = hashlib.sha1(blob).hexdigest()[:16]
-        self._rev = (st, st.project, st.version, rev)
+        self._rev = (st, prj, ver, rev)
         return rev
 
     def state(self) -> dict:
-        st = self.store
-        return {"project": st.summary("full") if st else None, "path": st.path if st else None,
-                "revision": self.revision(), "seq": self.seq,
-                # cambia quando cambia documento: la chat ricarica la sua conversazione
-                "chat_id": self.chat_id}
+        with self.lock:
+            st = self.store
+            rev = self.revision()
+            prj = st.summary("full") if st else None
+            if st:
+                self._impronte(prj["layers"], st, rev)
+            return {"project": prj, "path": st.path if st else None,
+                    "revision": rev, "seq": self.seq,
+                    # cambia quando cambia documento: la chat ricarica la sua conversazione
+                    "chat_id": self.chat_id}
 
-    def snapshot(self) -> tuple[Project, str | None]:
-        """Copia del documento da renderizzare fuori dal lock."""
+    def _impronte(self, viste: list[dict], st: Store, rev: str) -> None:
+        """``rev`` di ogni livello: la sua miniatura si richiede solo quando cambia lui."""
+        for v in viste:
+            v["rev"] = self.impronta_livello(st.project, v["id"], st.base_dir, rev)
+            if v.get("children"):
+                self._impronte(v["children"], st, rev)
+
+    @staticmethod
+    def impronta_livello(project: Project, layer_id: str, base: str | None, rev: str) -> str:
+        ly = project.layer(layer_id)
+        if any(render.has_clone(x) for x in project.walk([ly])):
+            return rev   # il timbro clone copia da cio' che sta sotto: conta tutto il documento
+        chi = render.impronta(ly, project, base, tutto=False) + f"{project.width}x{project.height}"
+        return hashlib.sha1(chi.encode()).hexdigest()[:12]
+
+    def snapshot(self) -> tuple[Project, str | None, str]:
+        """Copia del documento da renderizzare fuori dal lock, con la sua impronta."""
         with self.lock:
             st = self.need()
-            return Project.from_obj(st.project.to_dict()), st.base_dir
+            return st.copia(), st.base_dir, self.revision()
 
-    def cached(self, key: tuple, make) -> bytes:
-        if key in self._cache:
-            return self._cache[key]
+    def cached(self, key: tuple, make) -> Any:
+        with self._cache_lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
         data = make()
-        if len(self._cache) > 64:
-            self._cache.pop(next(iter(self._cache)))
-        self._cache[key] = data
+        with self._cache_lock:
+            self._cache[key] = data
+            tot = sum(_peso(v) for v in self._cache.values())
+            while tot > MAX_CACHE and len(self._cache) > 1:
+                tot -= _peso(self._cache.popitem(last=False)[1])
         return data
+
+
+def _peso(v: Any) -> int:
+    return len(v[0] if isinstance(v, tuple) else v) if v else 0
 
 
 S = Session()
@@ -333,6 +375,10 @@ def _plain(x: Any) -> Any:
         return str(x)
 
 
+def _frase(exc: BaseException) -> str:
+    return str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+
+
 @app.post("/api/op/{name}")
 def op(name: str, body: dict | None = None) -> dict:
     """Esegue un'operazione di Store e restituisce lo stato aggiornato."""
@@ -350,10 +396,35 @@ def op(name: str, body: dict | None = None) -> dict:
             result = getattr(st, name)(**dict(body or {}))
     except TypeError as exc:
         raise HTTPException(400, f"invalid arguments for {name}: {exc}") from exc
-    except (EditError, ValueError, KeyError, FileNotFoundError) as exc:
-        msg = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
-        raise HTTPException(400, msg) from exc
+    except (EditError, ValueError, KeyError, OSError) as exc:
+        raise HTTPException(400, _frase(exc)) from exc
     return {"result": _plain(result), **S.state()}
+
+
+class BloccoBody(BaseModel):
+    ops: list[dict]
+
+
+@app.post("/api/batch")
+def blocco(body: BloccoBody) -> dict:
+    """Piu' operazioni ``{"op", "args"}`` come una sola: un undo, tutto o niente."""
+    st = S.need()
+    if not body.ops:
+        raise HTTPException(400, "no operations")
+    risultati = []
+    try:
+        with S.lock, st.batch():
+            for o in body.ops:
+                nome = o.get("op")
+                if nome not in OPS_BLOCCO:
+                    raise EditError(f"{nome!r} cannot be used in a batch")
+                try:
+                    risultati.append(_plain(getattr(st, nome)(**dict(o.get("args") or {}))))
+                except TypeError as exc:
+                    raise EditError(f"invalid arguments for {nome}: {exc}") from exc
+    except (EditError, ValueError, KeyError, OSError) as exc:
+        raise HTTPException(400, _frase(exc)) from exc
+    return {"result": risultati, **S.state()}
 
 
 # --------------------------------------------------------------------------
@@ -361,53 +432,91 @@ def op(name: str, body: dict | None = None) -> dict:
 # --------------------------------------------------------------------------
 
 
-def _png(img: Image.Image, fmt: str = "PNG") -> bytes:
+def _png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
-    if fmt == "JPEG":
-        img.convert("RGB").save(buf, "JPEG", quality=88)
-    else:
-        img.save(buf, "PNG", compress_level=1)
+    img.save(buf, "PNG", compress_level=1)
     return buf.getvalue()
 
 
+def _bmp(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "BMP")
+    return buf.getvalue()
+
+
+def _immagine(data: bytes, attuale: bool, intestazioni: dict | None = None) -> Response:
+    """``attuale``: l'indirizzo dice proprio questa impronta, quindi il browser puo' tenersela."""
+    return Response(data, media_type="image/bmp" if data[:2] == b"BM" else "image/png",
+                    headers={"Cache-Control": "private, max-age=86400, immutable" if attuale else "no-store",
+                             **(intestazioni or {})})
+
+
 @app.get("/api/render")
-def render_doc(w: int = 1200, rev: str = "") -> Response:
-    """Il documento renderizzato, largo al massimo ``w`` (trasparenza conservata)."""
+def render_doc(w: int = 1200, rev: str = "", skip: str = "", fast: bool = False) -> Response:
+    """Il documento renderizzato, largo al massimo ``w`` (trasparenza conservata).
+
+    ``skip``: id di livelli da lasciare fuori (lo sfondo mentre si trascinano).
+    ``fast``: se l'immagine e' opaca va senza compressione, che qui costa piu' del viaggio.
+    """
     w = max(32, min(int(w), 8000))
-    snap, base = S.snapshot()
-    key = ("doc", S.revision(), w)
-
-    def fai() -> bytes:
-        s = min(1.0, w / max(snap.width, 1))
-        img = render.render(snap, base, scale=s, transparent=snap.background == "transparent")
-        return _png(img)
-
+    via = {x for x in skip.split(",") if x}
     try:
-        data = S.cached(key, fai)
-    except (FileNotFoundError, KeyError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
+        with S.lock_render:
+            snap, base, ora = S.snapshot()
+
+            def fai() -> bytes:
+                s = min(1.0, w / max(snap.width, 1))
+                img = render.a_pil(render.composite(snap, base, scale=s, skip=via,
+                                                    transparent=snap.background == "transparent"))
+                return _bmp(img) if fast and img.getextrema()[3][0] == 255 else _png(img)
+
+            data = S.cached(("doc", ora, w, tuple(sorted(via)), fast), fai)
+    except (OSError, KeyError, ValueError) as exc:
+        raise HTTPException(400, _frase(exc)) from exc
+    return _immagine(data, rev == ora)
+
+
+@app.get("/api/ghost")
+def fantasma(ids: str, w: int = 1200, rev: str = "") -> Response:
+    """Alcuni livelli da soli, ritagliati: la UI li muove sotto il mouse. Il riquadro (in pixel
+    del documento) sta nell'intestazione ``X-Pedit-Box``; 204 se non si vede niente."""
+    chi = tuple(x for x in ids.split(",") if x)
+    try:
+        with S.lock_livelli:
+            snap, base, ora = S.snapshot()
+            s = min(1.0, max(32, min(int(w), 8000)) / max(snap.width, 1))
+
+            def fai():
+                r = render.insieme(snap, list(chi), base, scale=s)
+                return (b"", "") if r is None else (_png(r[0]), ",".join(f"{v / s:.3f}" for v in r[1]))
+
+            data, box = S.cached(("ghost", ora, chi, w), fai)
+    except (OSError, KeyError, ValueError) as exc:
+        raise HTTPException(400, _frase(exc)) from exc
+    return _immagine(data, rev == ora, {"X-Pedit-Box": box}) if data else Response(status_code=204)
 
 
 @app.get("/api/layer/{layer_id}/thumb")
 def layer_thumb(layer_id: str, size: int = 64, rev: str = "") -> Response:
-    snap, base = S.snapshot()
-    key = ("thumb", S.revision(), layer_id, size)
-
-    def fai() -> bytes:
-        ly = snap.layer(layer_id)
-        s = min(1.0, size * 2 / max(snap.width, snap.height, 1))
-        if ly.type == "adjustment":
-            img = Image.new("RGBA", (size, size), (90, 90, 110, 255))
-        else:
-            img = render.layer_image(snap, ly.id, base, scale=s)
-            img.thumbnail((size, size))
-        return _png(img)
-
+    size = max(16, min(int(size), 512))
     try:
-        return Response(S.cached(key, fai), media_type="image/png")
-    except (KeyError, FileNotFoundError) as exc:
-        raise HTTPException(404, str(exc)) from exc
+        with S.lock_livelli:
+            snap, base, doc = S.snapshot()
+            ora = S.impronta_livello(snap, layer_id, base, doc)
+
+            def fai() -> bytes:
+                ly = snap.layer(layer_id)
+                s = min(1.0, size * 2 / max(snap.width, snap.height, 1))
+                if ly.type == "adjustment":
+                    img = Image.new("RGBA", (size, size), (90, 90, 110, 255))
+                else:
+                    img = render.layer_image(snap, ly.id, base, scale=s)
+                    img.thumbnail((size, size))
+                return _png(img)
+
+            return _immagine(S.cached(("thumb", ora, layer_id, size), fai), rev == ora)
+    except (KeyError, OSError) as exc:
+        raise HTTPException(404, _frase(exc)) from exc
 
 
 @app.get("/api/asset/{asset_id}")
@@ -429,7 +538,7 @@ def asset_file(asset_id: str, size: int = 0):
 
 @app.get("/api/analyze")
 def analyze_doc(layer: str | None = None) -> dict:
-    snap, base = S.snapshot()
+    snap, base, _ = S.snapshot()
     k = min(1.0, 1000 / max(snap.width, 1))
     if layer:
         arr = fx.to_np(render.layer_image(snap, layer, base, scale=k))
@@ -440,7 +549,7 @@ def analyze_doc(layer: str | None = None) -> dict:
 
 @app.get("/api/review")
 def review_doc() -> dict:
-    snap, base = S.snapshot()
+    snap, base, _ = S.snapshot()
     w = analyze.review(snap, base)
     return {"ok": not w, "warnings": w}
 
@@ -551,7 +660,9 @@ async def upload(files: list[UploadFile] = File(...), add: str = Form("1")) -> d
         nome = Path(f.filename or "image.png").name
         if Path(nome).suffix.lower() not in IMAGE_EXTS:
             continue
-        target = dest / f"{uuid.uuid4().hex[:6]}_{nome}"
+        # una cartella a testa: due file omonimi non si pestano, e il livello si chiama come il file
+        target = dest / uuid.uuid4().hex[:8] / nome
+        target.parent.mkdir(parents=True)
         with target.open("wb") as out:
             shutil.copyfileobj(f.file, out)
         salvati.append(str(target))
@@ -581,6 +692,9 @@ def export(body: ExportBody) -> dict:
 # --------------------------------------------------------------------------
 
 
+ATTESA_BROWSER = 20.0
+
+
 def chiedi(lista, timeout: float = 1800.0) -> dict:
     """Mostra le domande nel browser e aspetta la risposta (o "ferma").
 
@@ -598,12 +712,20 @@ def chiedi(lista, timeout: float = 1800.0) -> dict:
     S.domanda = {"id": qid, "domande": norm, "evento": evento, "risposte": None}
     S.publish({"type": "domande", "id": qid, "domande": norm})
     scadenza = time.time() + timeout
+    solo: float | None = None   # da quando non c'e' piu' un browser collegato
     try:
         while not evento.wait(0.25):
             if S.fermo.is_set():
                 return {"annullata": True, "motivo": "the user stopped the assistant"}
             if time.time() > scadenza:
                 return {"annullata": True, "motivo": "no answer"}
+            # una pagina ricaricata torna in un attimo; un browser chiuso no
+            if S.listeners:
+                solo = None
+            elif solo is None:
+                solo = time.time()
+            elif time.time() - solo > ATTESA_BROWSER:
+                return {"annullata": True, "motivo": "the editor was closed before answering"}
         r = S.domanda["risposte"] or {}
         if r.get("__annulla__"):
             return {"annullata": True, "motivo": "the user closed the questions without answering"}
@@ -921,7 +1043,13 @@ def chat(body: ChatBody) -> StreamingResponse:
     risposta: dict = {"role": "assistant", "text": "", "tools": []}
 
     def flusso():
-        S.turno.set()   # qui e non prima: un flusso mai partito non lo lascerebbe acceso
+        # qui e non prima: un flusso mai partito non lo lascerebbe acceso
+        with S.lock:
+            occupato = S.turno.is_set()
+            S.turno.set()
+        if occupato:
+            yield json.dumps({"type": "error", "message": "the assistant is already working on a message"}) + "\n"
+            return
         try:
             precedente = conversazioni.testo(vista)
             vista.append({"role": "user", "text": body.question, "refs": body.refs})
@@ -964,21 +1092,36 @@ def chat_reset() -> dict:
 
 @app.websocket("/ws")
 async def ws(socket: WebSocket) -> None:
-    if _host_consentiti and _nome_host(socket.headers.get("host", "")) not in _host_consentiti:
+    origine = socket.headers.get("origin")
+    if _host_consentiti and (
+            _nome_host(socket.headers.get("host", "")) not in _host_consentiti
+            or (origine is not None and _nome_host(origine.split("://", 1)[-1]) not in _host_consentiti)):
         await socket.close(code=1008)
         return
     await socket.accept()
     S.loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
     S.listeners.add(q)
-    try:
+
+    async def manda() -> None:
         while True:
-            ev = await q.get()
-            await socket.send_json(ev)
-    except (WebSocketDisconnect, RuntimeError):
+            await socket.send_json(await q.get())
+
+    invio = asyncio.create_task(manda())
+    try:
+        # si ascolta anche se il browser non dice niente: e' cosi' che ci si accorge che e'
+        # stato chiuso, e che una domanda dell'assistente non ha piu' nessuno a rispondere
+        while True:
+            await socket.receive_text()
+    except (WebSocketDisconnect, RuntimeError, KeyError):
         pass
     finally:
         S.listeners.discard(q)
+        invio.cancel()
+        try:
+            await invio
+        except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+            pass
 
 
 # interfaccia compilata (montata per ultima: le rotte /api vincono)

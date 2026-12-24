@@ -24,6 +24,7 @@ def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("PEDIT_HOME_CLAUDE", str(tmp_path / "claude_home"))
     monkeypatch.setenv("PEDIT_CLAUDE_JSON", str(tmp_path / "claude.json"))
     monkeypatch.setenv("PEDIT_CLAUDE_DESKTOP", str(tmp_path / "claude_desktop.json"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex_home"))
 
     # mai una finestra vera di "Apri file" durante i test
     def _niente_finestre(*a, **k):

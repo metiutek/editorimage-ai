@@ -120,3 +120,16 @@ def test_ai_services_without_keys():
     ids = {s["id"] for s in st["services"]}
     assert {"openai", "gemini", "stability", "openrouter", "replicate", "anthropic"} <= ids
     assert st["default"] is None and all("chiave" not in s for s in st["services"])
+
+
+def test_nudge_layers_moves_a_group_with_everything_inside():
+    run(ms.project_create, width=200, height=100)
+    a = run(ms.add_shape, x=10, y=20, w=30, h=30)["id"]
+    b = run(ms.add_shape, x=60, y=20, w=30, h=30)["id"]
+    g = run(ms.group_layers, layers=[a, b])["id"]
+    run(ms.nudge_layers, layers=[g], dx=5, dy=-7)
+    p = ms._store().project
+    assert [(p.layer(i).x, p.layer(i).y) for i in (a, b)] == [(15, 13), (65, 13)]
+    run(ms.undo)
+    p = ms._store().project
+    assert [(p.layer(i).x, p.layer(i).y) for i in (a, b)] == [(10, 20), (60, 20)]

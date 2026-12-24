@@ -1,12 +1,26 @@
 // Finestre: nuovo documento, apri/importa (sfoglia il disco), esporta, genera.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, scegliFile } from './api.js'
 
 export function Modal({ title, onClose, children }) {
+  const chiudi = useRef(onClose)
+  chiudi.current = onClose
+  const bg = useRef(null)
+  useEffect(() => {
+    // solo la finestra in cima, e solo Esc: il resto lo sentono i campi
+    const tasto = e => {
+      const aperte = document.querySelectorAll('.modal-bg')
+      if (e.key === 'Escape' && aperte[aperte.length - 1] === bg.current) { e.stopPropagation(); e.preventDefault(); chiudi.current() }
+    }
+    window.addEventListener('keydown', tasto)
+    // il fuoco dentro la finestra: Invio non deve premere il pulsante rimasto sotto
+    if (!bg.current?.contains(document.activeElement)) bg.current?.querySelector('.modal')?.focus()
+    return () => window.removeEventListener('keydown', tasto)
+  }, [])
   return (
-    <div className="modal-bg" onMouseDown={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label={title}>
-        <div className="modal-head"><b>{title}</b><button className="icon-btn" onClick={onClose}>✕</button></div>
+    <div className="modal-bg" ref={bg} onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+        <div className="modal-head"><b>{title}</b><button className="icon-btn" title="Close (Esc)" onClick={onClose}>✕</button></div>
         {children}
       </div>
     </div>
@@ -134,16 +148,40 @@ export function Export({ project, home, formats, dialogo, onClose, onDone }) {
   )
 }
 
-export function PromptDialog({ title, placeholder, hint, onRun, onClose }) {
-  const [text, setText] = useState('')
+// una riga da scrivere, al posto di window.prompt. onDone(testo) o onDone(null)
+export function Prompt({ title, label, value, hint, azione = 'OK', onDone }) {
+  const [text, setText] = useState(value || '')
+  const via = () => text.trim() && onDone(text.trim())
   return (
-    <Modal title={title} onClose={onClose}>
-      <textarea autoFocus rows={3} value={text} placeholder={placeholder} onChange={e => setText(e.target.value)} />
+    <Modal title={title} onClose={() => onDone(null)}>
+      <label className="numfield wide"><span>{label}</span>
+        <input autoFocus value={text} onFocus={e => e.target.select()} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && via()} /></label>
       {hint && <p className="hint">{hint}</p>}
       <div className="modal-foot">
-        <button onClick={onClose}>Cancel</button>
-        <button className="primary" disabled={!text.trim()} onClick={() => onRun(text.trim())}>Run</button>
+        <button onClick={() => onDone(null)}>Cancel</button>
+        <button className="primary" disabled={!text.trim()} onClick={via}>{azione}</button>
       </div>
+    </Modal>
+  )
+}
+
+const TASTI = [
+  ['Edit', [['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+C  X  V', 'Copy, cut, paste layers, images, links or text'], ['Ctrl+J', 'Duplicate'],
+    ['Del', 'Delete'], ['Ctrl+A', 'Select all layers'], ['Ctrl+D / Esc', 'Deselect'], ['Enter / double click', 'Edit the text on the image']]],
+  ['Move by hand', [['Arrows', 'Move 1 px (Shift: 10 px)'], ['Drag', 'Move; snaps to edges and centers (Ctrl: no snap)'], ['Shift+drag', 'Move straight'],
+    ['Alt+drag', 'Move a copy'], ['Handles', 'Resize (Alt: from the center; Shift on a shape: keep proportions)'], ['Round handle', 'Rotate (Shift: 15° steps)'],
+    ['Shift+click, or drag on empty', 'Select several layers'], ['Right click', 'Menu, on the image and in the layer list']]],
+  ['Layers', [['Ctrl+G / Ctrl+Shift+G', 'Group / ungroup'], ['Ctrl+] / Ctrl+[', 'Forward / backward (Shift: to the front / back)'], ['Ctrl+E', 'Merge down']]],
+  ['View', [['Ctrl+wheel, + and -', 'Zoom'], ['0 / 1', 'Fit / 100%'], ['Space+drag, middle button', 'Pan']]],
+  ['File', [['Ctrl+O', 'Open'], ['Ctrl+S', 'Save (Shift: save as)'], ['Ctrl+Shift+E', 'Export'], ['?', 'This list']]],
+]
+
+export function Shortcuts({ tools, onClose }) {
+  const gruppi = [...TASTI, ['Tools', [...tools.map(t => [t[3].toUpperCase(), t[2].replace(/ \(\w\).*$/, '')]), ['[ and ]', 'Brush size']]]]
+  return (
+    <Modal title="Keyboard and mouse shortcuts" onClose={onClose}>
+      <div className="tasti">{gruppi.map(([nome, voci]) => (
+        <section key={nome}><h5>{nome}</h5>{voci.map(([k, v]) => <p key={k}><kbd>{k}</kbd><span>{v}</span></p>)}</section>))}</div>
     </Modal>
   )
 }
@@ -382,20 +420,23 @@ export function WebImages({ onAdd, onSettings, onClose }) {
   const [brave, setBrave] = useState(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [messe, setMesse] = useState([])      // gia' aggiunte: la finestra resta aperta per prenderne altre
+  const [arriva, setArriva] = useState(null)  // quella che si sta scaricando
   const add = async it => {
-    setBusy(true); setErr('')
+    setBusy(true); setErr(''); setArriva(it.url)
     const credit = [it.license, it.creator].filter(Boolean).join(', ')
     const errore = await onAdd({ url: it.url, credit: credit || null, name: it.title ? it.title.slice(0, 40) : null })
-    setBusy(false)
+    setBusy(false); setArriva(null)
     if (errore) setErr(errore)
-    else onClose()
+    else setMesse(m => [...m, it.url])
   }
-  const go = async () => {
-    setBusy(true); setErr(''); setItems(null); setInfo('')
+  const go = async (quante = 18) => {
+    setBusy(true); setErr(''); setInfo('')
+    if (quante === 18) setItems(null)
     try {
       if (mode === 'search') {
         if (!q.trim()) throw new Error('Type what you are looking for.')
-        const r = await api(`/api/web/images?q=${encodeURIComponent(q.trim())}&source=${source}`)
+        const r = await api(`/api/web/images?q=${encodeURIComponent(q.trim())}&source=${source}&count=${quante}`)
         setItems(r.results); setBrave(r.brave)
       } else {
         if (!url.trim()) throw new Error('Paste the address of a page or an image.')
@@ -421,7 +462,7 @@ export function WebImages({ onAdd, onSettings, onClose }) {
       </div>
       {mode === 'search' ? <div className="row">
         <input className="grow" autoFocus value={q} placeholder="red fox in the snow" onChange={e => setQ(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && go()} />
+          onKeyDown={e => e.key === 'Enter' && !busy && go()} />
         <select value={source} onChange={e => setSource(e.target.value)}>{FONTI_WEB.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
       </div> : <input autoFocus value={url} placeholder="https://… (a web page, or an image)" onChange={e => setUrl(e.target.value)}
         onKeyDown={e => e.key === 'Enter' && go()} />}
@@ -432,17 +473,19 @@ export function WebImages({ onAdd, onSettings, onClose }) {
       {items && !items.length && <p className="hint">Nothing found.</p>}
       {items && items.length > 0 && <div className="web-grid">
         {items.map((it, i) => (
-          <button key={it.url + i} className="web-item" disabled={busy} onClick={() => add(it)}
+          <button key={it.url + i} className={'web-item' + (messe.includes(it.url) ? ' messa' : '') + (arriva === it.url ? ' arriva' : '')} disabled={busy} onClick={() => add(it)}
             title={[it.title, it.license, it.creator, it.width ? `${it.width}×${it.height}` : ''].filter(Boolean).join('\n')}>
             <img src={it.thumb} alt={it.title || ''} loading="lazy" referrerPolicy="no-referrer"
               onError={e => { e.currentTarget.closest('.web-item').style.display = 'none' }} />
-            <small>{it.license || it.creator || ''}</small>
+            <small>{messe.includes(it.url) ? '✓ added' : [it.width && `${it.width}×${it.height}`, it.license || it.creator].filter(Boolean).join(' · ')}</small>
           </button>))}
       </div>}
-      <p className="hint">Click an image to add it as a layer. Respect the license and credit the author.</p>
+      {mode === 'search' && items?.length >= 18 && items.length < 30 && <button disabled={busy} onClick={() => go(30)}>More results</button>}
+      <p className="hint">Click the images you want: each becomes a layer. Respect the license and credit the author.
+        You can also drag or paste (Ctrl+V) an image from any page straight onto the canvas.</p>
       <div className="modal-foot">
-        <button onClick={onClose}>Close</button>
-        <button className="primary" disabled={busy} onClick={go}>{busy ? 'Working…' : mode === 'search' ? 'Search' : 'Open'}</button>
+        <button onClick={onClose}>{messe.length ? `Done (${messe.length} added)` : 'Close'}</button>
+        <button className="primary" disabled={busy} onClick={() => go()}>{busy ? 'Working…' : mode === 'search' ? 'Search' : 'Open'}</button>
       </div>
     </Modal>
   )

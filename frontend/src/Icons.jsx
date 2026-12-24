@@ -33,6 +33,7 @@ const P = {
   merge: 'M7 4v5l5 5 5-5V4M12 14v7',
   send: 'M3 11l18-8-8 18-2-8z',
   stop: 'M6 6h12v12H6z',
+  keyboard: 'M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6',
   folder: 'M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
   stamp: 'M9 3h6v5l-1 3h4a2 2 0 0 1 2 2v3H4v-3a2 2 0 0 1 2-2h4l-1-3zM5 20h14',
   heal: 'M4 14l10-10 6 6-10 10zM9 9l6 6M12 8l1 1M8 12l1 1M12 12l1 1',

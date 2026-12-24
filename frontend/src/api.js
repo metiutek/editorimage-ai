@@ -23,6 +23,9 @@ export async function api(path, opts = {}) {
 
 export const op = (name, body = {}) => api(`/api/op/${name}`, { body })
 
+// piu' operazioni in un colpo: un solo undo, tutto o niente
+export const batch = ops => api('/api/batch', { body: { ops } })
+
 // La finestra Apri/Salva del sistema, aperta dal server (finestre.py): percorsi
 // veri. [] se si annulla, null se qui non c'e' (si usa il selettore del browser).
 export async function scegliFile(mode, extra = {}) {
@@ -72,13 +75,16 @@ export async function chatStream(body, onEvent, signal) {
   }
 }
 
-export function connectEvents(onEvent) {
-  let ws, stop = false, timer
+// ``onRitorno``: il collegamento era caduto ed e' tornato (server riavviato, computer
+// sospeso): cio' che si sapeva puo' essere vecchio
+export function connectEvents(onEvent, onRitorno = () => {}) {
+  let ws, stop = false, timer, caduto = false
   const open = () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     ws = new WebSocket(`${proto}://${location.host}/ws`)
     ws.onmessage = e => { try { onEvent(JSON.parse(e.data)) } catch { /* */ } }
-    ws.onclose = () => { if (!stop) timer = setTimeout(open, 1500) }
+    ws.onopen = () => { if (caduto) { caduto = false; onRitorno() } }
+    ws.onclose = () => { caduto = true; if (!stop) timer = setTimeout(open, 1500) }
   }
   open()
   return () => { stop = true; clearTimeout(timer); ws && ws.close() }

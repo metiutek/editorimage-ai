@@ -54,6 +54,7 @@ def test_upload_and_export(client, tmp_path, photo):
     with open(photo, "rb") as f:
         r = client.post("/api/upload", files=[("files", ("p.png", f, "image/png"))], data={"add": "1"})
     assert r.status_code == 200 and len(r.json()["project"]["layers"]) == 1
+    assert r.json()["project"]["layers"][0]["name"] == "p"       # il nome del file, senza prefissi
     out = tmp_path / "o.png"
     r = client.post("/api/export", json={"path": str(out)})
     assert r.status_code == 200 and out.exists()

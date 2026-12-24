@@ -9,15 +9,17 @@ const LIVELLI = [
   { id: 'editor', nome: 'Only the editor',
     desc: 'pedit tools, plus reading files, web pages and web search.' },
   { id: 'estensioni', nome: 'Editor + my skills and MCP servers',
-    desc: 'Your skills, MCP servers, plugins and Chrome. With Claude Code, safe actions run on their own and risky ones are refused.' },
+    desc: 'Your skills, MCP servers, plugins and Chrome. With Claude Code or Codex, safe actions run on their own and risky ones are refused.' },
   { id: 'completo', nome: 'Full access to this computer',
-    desc: 'Claude Code with no permission prompts: commands, files, computer and browser control. Only if you trust what you ask it.' },
+    desc: 'Claude Code or Codex with no permission prompts: commands, files, computer and browser control. Only if you trust what you ask it.' },
 ]
 
-// A cosa arriva l'assistente oltre all'editor (llm.ACCESSI): con Claude Code
+// A cosa arriva l'assistente oltre all'editor (llm.ACCESSI): con Claude Code e Codex
 // decide le opzioni con cui parte, con i modelli via API pedit collega i server
 // MCP locali e passa le skill (estensioni.py).
-function Accesso({ claudeCode }) {
+const AGENTI = { claude_code: 'Claude Code', codex: 'Codex' }
+
+function Accesso({ agente }) {
   const [st, setSt] = useState(null)
   const [err, setErr] = useState('')
   const [collegando, setCollegando] = useState(false)
@@ -41,7 +43,7 @@ function Accesso({ claudeCode }) {
         </button>))}
       {st.accesso === 'completo' && <p className="warn">
         The assistant can run commands and change files anywhere on this computer without asking.
-        {!claudeCode && ' This level needs Claude Code as the model: API models get skills and MCP servers only.'}</p>}
+        {!agente && ' This level needs Claude Code or Codex as the model: API models get skills and MCP servers only.'}</p>}
       {st.accesso !== 'editor' && <>
         <p className="hint">{skill.length} skills{skill.length ? `: ${skill.slice(0, 12).map(x => x.name).join(', ')}${skill.length > 12 ? '…' : ''}` : ''}</p>
         {server.map(x => (
@@ -50,8 +52,9 @@ function Accesso({ claudeCode }) {
             <span className={'dot' + (x.ok ? ' ok' : '')} /><span className="grow">{x.name}</span>
             <small>{x.ok ? `${x.strumenti} tools` : x.errore ? 'not connected' : x.origin}</small>
           </label>))}
-        {claudeCode
-          ? <p className="hint">Claude Code loads these itself, together with your claude.ai connectors and Chrome.</p>
+        {agente
+          ? <p className="hint">{agente === 'codex' ? 'Codex loads the MCP servers and skills of its own configuration. A server switched off here is left out there too, if it has the same name.'
+            : 'Claude Code loads these itself, together with your claude.ai connectors and Chrome.'}</p>
           : <div className="row"><button disabled={collegando} onClick={collega}>{collegando ? 'Connecting…' : 'Connect MCP servers now'}</button></div>}
       </>}
       {err && <p className="warn">{err}</p>}
@@ -86,7 +89,7 @@ function Settings({ llm, onSaved }) {
         <datalist id="modelli">{p?.modelli?.map(m => <option key={m} value={m} />)}</datalist></label>
       {p && !p.pronto && <p className="warn">{p.motivo}</p>}
       <button className="primary" onClick={save}>Use this model</button>
-      <Accesso claudeCode={(llm?.provider || pid) === 'claude_code'} />
+      <Accesso agente={AGENTI[llm?.provider || pid] ? llm?.provider || pid : null} />
     </div>
   )
 }
@@ -212,7 +215,9 @@ export default function Chat({ llm, setLlm, selection, selectedLayer, docPath, c
   const [busy, setBusy] = useState(false)
   const [altrove, setAltrove] = useState(false)   // un turno partito da un'altra pagina
   const [refs, setRefs] = useState([])
-  const [showSettings, setShowSettings] = useState(!llm?.ok)
+  // finche' nessuno le tocca: aperte solo se manca un modello (e si sa gia' che manca)
+  const [impostazioni, setShowSettings] = useState(null)
+  const showSettings = impostazioni ?? !!(llm && !llm.ok)
   const [menu, setMenu] = useState(false)
   const [memoria, setMemoria] = useState(false)
   const [storia, setStoria] = useState(false)
@@ -365,7 +370,7 @@ export default function Chat({ llm, setLlm, selection, selectedLayer, docPath, c
         <button className="icon-btn" title="Settings" onClick={() => setShowSettings(!showSettings)}><Icon name="gear" size={15} /></button>
       </div>
       {menu && llm?.ok && <MenuModello llm={llm} onChanged={setLlm} onSettings={() => { setMenu(false); setShowSettings(true) }} />}
-      {showSettings && <Settings llm={llm} onSaved={r => { setLlm(r); if (r.ok) setShowSettings(false) }} />}
+      {showSettings && <Settings key={llm?.provider || ''} llm={llm} onSaved={r => { setLlm(r); if (r.ok) setShowSettings(false) }} />}
       {memoria && <EditorMemoria onClose={() => setMemoria(false)} />}
       {storia && <Cronologia corrente={id} busy={busy || altrove} onApri={apri} onClose={() => setStoria(false)} />}
       <div className="msgs">
@@ -376,7 +381,7 @@ export default function Chat({ llm, setLlm, selection, selectedLayer, docPath, c
         {msgs.map((m, i) => m.role === 'tool'
           ? <details key={i} className={'tool ' + m.status}><summary>{m.status === 'run' ? '⋯' : m.status === 'ok' ? '✓' : '✕'} {m.name}</summary>
             <pre>{JSON.stringify(m.input, null, 1)}</pre>{m.error && <p className="warn">{m.error}</p>}</details>
-          : <div key={i} className={'msg ' + m.role}>{m.text}
+          : <div key={i} className={'msg ' + m.role}>{m.text?.replace(/^\s*\n/, '')}
             {m.refs?.length > 0 && <div className="refs">{m.refs.map((r, j) => <span key={j} className="tag" title={r.path || ''}>[{j + 1}] {nomeRif(r)}</span>)}</div>}</div>)}
         {altrove && <div className="msg note">The assistant is still working on this conversation…</div>}
         <div ref={endRef} />

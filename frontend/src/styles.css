@@ -37,9 +37,9 @@ textarea { width: 100%; resize: vertical; }
 .tag { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; font-size: 11px; color: var(--dim); cursor: default; }
 .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
 .row.wrap { flex-wrap: wrap; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; margin: 6px 0; }
 
-.app { display: grid; grid-template-rows: auto auto 1fr auto; height: 100%; }
+.app { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; height: 100%; overflow: hidden; }
 .topbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .topbar .logo { width: 22px; height: 22px; }
 .brand { margin-right: 10px; letter-spacing: .5px; }
@@ -102,7 +102,7 @@ textarea { width: 100%; resize: vertical; }
 .layer-actions button { padding: 4px 6px; }
 .empty { color: var(--dim); padding: 12px; }
 
-.props { overflow: auto; padding: 8px 10px 20px; flex: 1; }
+.props { overflow: hidden auto; padding: 8px 10px 20px; flex: 1; }
 .props h4 { margin: 2px 0 8px; }
 .props h5 { margin: 14px 0 4px; color: var(--dim); text-transform: uppercase; font-size: 11px; letter-spacing: .6px; }
 .props > select { width: 100%; margin-top: 6px; }
@@ -128,7 +128,7 @@ textarea { width: 100%; resize: vertical; }
 .chat-top { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .chip { background: var(--panel2); border-radius: 10px; padding: 2px 9px; font-size: 12px; }
 .chip.bad { color: var(--bad); }
-.llm-settings { padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.llm-settings { overflow: auto; min-height: 0; flex: 0 1 auto; max-height: 70%; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .msgs { flex: 1; overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 .msg { padding: 7px 10px; border-radius: 8px; white-space: pre-wrap; word-wrap: break-word; }
 .msg.user { background: #5b8cff2a; align-self: flex-end; max-width: 90%; }
@@ -174,7 +174,7 @@ textarea { width: 100%; resize: vertical; }
 .file { padding: 4px 8px; cursor: pointer; border-bottom: 1px solid #ffffff06; }
 .file:hover { background: #ffffff08; }
 .file.sel { background: #5b8cff33; }
-.web-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; max-height: 52vh; overflow: auto; margin-top: 8px; }
+.web-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px; max-height: max(180px, calc(88vh - 330px)); overflow: auto; margin-top: 8px; }
 .web-item { display: flex; flex-direction: column; align-items: stretch; padding: 3px; gap: 2px; min-width: 0; }
 .web-item img { width: 100%; height: 100px; object-fit: cover; border-radius: 4px; background: #0003; }
 .web-item small { color: var(--dim); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -235,3 +235,48 @@ textarea { width: 100%; resize: vertical; }
 .version small { display: block; color: var(--dim); font-size: 11px; }
 .diff { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); cursor: pointer; }
 .diff ul { margin: 4px 0 0; padding-left: 16px; }
+.toast.ok { border-color: var(--ok); background: #182822; }
+
+/* gesti sulla tela */
+.canvas-view { touch-action: none; }
+.stage .fantasmi { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.stage .fantasmi img { inset: auto; left: 0; top: 0; background: none; transform-origin: 0 0; max-width: none; }
+.stage svg { overflow: visible; }
+.selbox line { stroke: var(--accent); vector-effect: non-scaling-stroke; }
+.selbox .handle { vector-effect: non-scaling-stroke; pointer-events: none; }
+.selbox .presa { fill: transparent; stroke: none; }
+.guida { stroke: var(--accent2); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.cerchio { fill: none; stroke: #fff; mix-blend-mode: difference; vector-effect: non-scaling-stroke; }
+.misura { position: absolute; background: #000c; color: #fff; padding: 1px 7px; border-radius: 4px; font-size: 11px; white-space: nowrap; pointer-events: none; z-index: 3; }
+.editor-testo { position: absolute; margin: 0; padding: 0; border: 0; outline: 1px dashed var(--accent); outline-offset: 3px; background: #0003; border-radius: 0;
+  resize: none; overflow: hidden; white-space: pre; z-index: 4; caret-color: var(--accent2); }
+.coordinate { min-width: 90px; font-variant-numeric: tabular-nums; }
+button:focus-visible, .modal:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.modal:focus { outline: none; }
+
+/* menu del tasto destro */
+.menu { position: fixed; z-index: 30; min-width: 210px; max-width: 320px; max-height: calc(100vh - 8px); overflow: auto; padding: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; box-shadow: 0 10px 34px #000a; }
+.menu button { display: flex; width: 100%; justify-content: space-between; gap: 18px; border: none; background: none; padding: 4px 9px; border-radius: 5px; }
+.menu button span { overflow: hidden; text-overflow: ellipsis; }
+.menu button.on:not(:disabled) { background: var(--accent); color: #fff; }
+.menu button.pericolo:not(.on) { color: var(--bad); }
+.menu small { display: block; padding: 4px 9px 2px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu hr { border: none; border-top: 1px solid var(--line); margin: 4px 2px; }
+kbd { font: 11px ui-monospace, Consolas, monospace; color: var(--dim); }
+.menu button.on kbd { color: #fffc; }
+
+/* elenco dei tasti */
+.tasti { columns: 2; column-gap: 18px; }
+.tasti section { break-inside: avoid; margin-bottom: 10px; }
+.tasti h5 { margin: 0 0 4px; color: var(--accent); }
+.tasti p { display: grid; grid-template-columns: 40% 1fr; gap: 8px; margin: 3px 0; font-size: 12px; }
+.modal:has(.tasti) { width: min(820px, 94vw); }
+@media (max-width: 700px) { .tasti { columns: 1; } }
+
+.allinea button { padding: 2px 7px; font-size: 12px; }
+.web-item.messa { border-color: var(--ok); }
+.web-item.messa small { color: var(--ok); }
+.web-item.arriva { animation: pulse 1.2s infinite; }
+.modal:has(.web-grid) { width: min(860px, 94vw); }
+.chat .msgs { min-height: 90px; }

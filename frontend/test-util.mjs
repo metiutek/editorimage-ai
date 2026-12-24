@@ -1,6 +1,7 @@
 // Funzioni pure della UI, senza browser: node test-util.mjs
 import assert from 'node:assert/strict'
 import { addPoint, boxArr, cartellaDi, cellAt, cellsOf, daVista, defaultParams, findLayer, fitScale, flatLayers, hitLayer, hitLayerDeep, nomeRif, quando, rectFrom, resizeFromCorner, siblingsOf, stepFor, trovaMenzione } from './src/util.js'
+import { aggancia, angoli, dentro, indirizzoImmagine, ingombro, matrice, radici, ridimensiona, ruotaVerso, sottoIlPunto, spostabile } from './src/geometria.js'
 
 assert.deepEqual(rectFrom({ x: 10, y: 20 }, { x: 4, y: 30 }), { x: 4, y: 20, w: 6, h: 10 })
 assert.deepEqual(boxArr({ x: 1.4, y: 2.6, w: 3, h: 4 }), [1, 3, 3, 4])
@@ -71,5 +72,38 @@ assert.deepEqual(cellAt(px, { x: 259, y: 129 }), [15, 7])
 assert.equal(cellAt(px, { x: 99, y: 60 }), null)
 assert.equal(cellAt({ box: [0, 0, 10, 10] }, { x: 1, y: 1 }), null)
 assert.deepEqual(cellsOf(px, [[101, 51], [105, 55], [125, 51], [400, 400]]), [[0, 0], [2, 0]])
+
+
+// geometria dei gesti
+const quasi = (a, b, e = 1e-6) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < e, `${a} != ${b}`))
+quasi(ridimensiona([0, 0, 100, 50], 0, [1, 1], { x: 20, y: 10 }), [0, 0, 120, 60])
+quasi(ridimensiona([0, 0, 100, 50], 0, [-1, 0], { x: 20, y: 99 }), [20, 0, 80, 50])
+quasi(ridimensiona([0, 0, 100, 50], 0, [1, 1], { x: 100, y: 50 }, { proporzioni: true, dalCentro: true }), [-100, -50, 300, 150])
+quasi(ridimensiona([0, 0, 100, 50], 0, [1, 0], { x: -500, y: 0 }), [0, 0, 4, 50])
+{ // ruotato: l'angolo opposto alla maniglia non si muove
+  const b = [10, 20, 100, 60], n = ridimensiona(b, 30, [1, 1], { x: 40, y: 25 })
+  quasi(angoli(b, 30)[0], angoli(n, 30)[0])
+  // la matrice porta gli angoli di prima su quelli di adesso, anche cambiando rotazione
+  const [a, c, e, d, tx, ty] = matrice(b, 30, n, 75)
+  angoli(b, 30).forEach(([x, y], i) => quasi([a * x + e * y + tx, c * x + d * y + ty], angoli(n, 75)[i]))
+}
+quasi(matrice([0, 0, 10, 10], 0, [5, 7, 10, 10], 0), [1, 0, 0, 1, 5, 7])
+assert.equal(ruotaVerso([0, 0, 10, 10], 0, { x: 5, y: -20 }, { x: 40, y: 5 }), 90)
+assert.equal(ruotaVerso([0, 0, 10, 10], 0, { x: 5, y: -20 }, { x: 0, y: -20 }, 15), 345)
+assert.ok(dentro([0, 0, 100, 10], 90, { x: 50, y: 50 }) && !dentro([0, 0, 100, 10], 90, { x: 5, y: 5 }))
+quasi(ingombro({ type: 'text', box: [0, 0, 100, 10], rotation: 90 }), [45, -45, 10, 100])
+quasi(ingombro({ type: 'group', children: [{ box: [0, 0, 10, 10] }, { type: 'paint', bounds: [20, 20, 5, 5] }, { type: 'fill' }] }), [0, 0, 25, 25])
+assert.ok(!spostabile({ type: 'fill' }) && !spostabile({ type: 'text', box: [0, 0, 1, 1], locked: true }))
+{
+  const s = aggancia([147, 40, 100, 20], [[0, 42, 30, 60]], 400, 300, 5)
+  quasi([s.dx, s.dy], [3, 2]); assert.deepEqual(s.guide.map(g => g.asse), ['x', 'y'])
+  quasi([aggancia([20, 20, 50, 50], [], 400, 300, 5).dx], [0])
+}
+assert.deepEqual(radici(albero, ['a', 'g', 'z']).map(l => l.id), ['g', 'z'])
+assert.deepEqual(sottoIlPunto(albero, { x: 5, y: 5 }).map(l => l.id), ['a', 'b', 'z'])
+const dt = o => ({ getData: k => o[k] || '' })
+assert.equal(indirizzoImmagine(dt({ 'text/html': '<a><img alt="x" src="https://a.b/c.jpg?x=1&amp;y=2"></a>', 'text/uri-list': 'https://a.b/page' })), 'https://a.b/c.jpg?x=1&y=2')
+assert.equal(indirizzoImmagine(dt({ 'text/plain': 'https://a.b/c.png' })), 'https://a.b/c.png')
+assert.equal(indirizzoImmagine(dt({ 'text/plain': 'ciao mondo' })), null)
 
 console.log('test-util ok')

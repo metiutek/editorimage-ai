@@ -1,6 +1,6 @@
 """Modelli per l'assistente: quale usare, con che chiave, e come parlarci.
 
-Tre famiglie di motori, stessa interfaccia verso la chat (un flusso di eventi
+Quattro famiglie di motori, stessa interfaccia verso la chat (un flusso di eventi
 ``text`` / ``tool`` / ``tool_done`` / ``tool_error`` / ``error`` / ``done``):
 
 - ``anthropic``: Claude con l'SDK ufficiale;
@@ -10,7 +10,9 @@ Tre famiglie di motori, stessa interfaccia verso la chat (un flusso di eventi
 - ``claude_code``: il Claude Code installato sul computer, guidato in modalita'
   non interattiva. Non vuole chiavi: usa l'abbonamento di chi l'ha installato,
   e lavora sul progetto attraverso il server MCP che l'editor stesso espone
-  (``/mcp``), quindi tocca lo stesso progetto che si vede nel browser.
+  (``/mcp``), quindi tocca lo stesso progetto che si vede nel browser;
+- ``codex``: allo stesso modo il Codex CLI di OpenAI, con l'accesso ChatGPT
+  di chi l'ha installato.
 
 Le chiavi stanno in ``~/.pedit/llm.json``, solo su questa macchina, mai nel
 file di progetto: un progetto si passa a qualcuno, una chiave no.
@@ -19,11 +21,16 @@ file di progetto: un progetto si passa a qualcuno, una chiave no.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import mimetypes
 import os
+import re
 import shutil
+import signal
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -37,6 +44,10 @@ PROVIDERS: list[dict] = [
     {"id": "claude_code", "nome": "Claude Code", "tipo": "claude_code", "chiave": False,
      "modello": "", "modelli": ["", "fable", "opus", "sonnet", "haiku"],
      "nota": "Uses the Claude Code installed on this computer, with your subscription. "
+             "No key to paste."},
+    {"id": "codex", "nome": "OpenAI Codex", "tipo": "codex", "chiave": False,
+     "modello": "", "modelli": [""],
+     "nota": "Uses the Codex CLI installed on this computer, with your ChatGPT account. "
              "No key to paste."},
     {"id": "anthropic", "nome": "Anthropic (Claude)", "tipo": "anthropic", "chiave": True,
      "env": "ANTHROPIC_API_KEY", "modello": "claude-opus-5-5",
@@ -83,6 +94,10 @@ ACCESSI = ("editor", "estensioni", "completo")
 # API (output_config.effort). "" = il default del motore. Un fotomontaggio con
 # ricerca, scontorni e controlli vuole high o piu'; un ritocco al volo no.
 SFORZI = ("low", "medium", "high", "xhigh", "max")
+
+# Agenti installati sul computer: hanno i loro strumenti e la loro cronologia, e
+# arrivano al documento dal server MCP dell'editor.
+AGENTI = ("claude_code", "codex")
 
 # Un fotomontaggio vero sono decine di giri (cerca, scarica, scontorna, guarda,
 # correggi): con 16 l'assistente si fermava a meta'.
@@ -187,8 +202,8 @@ def imposta_rapido(modello: str | None = None, sforzo: str | None = None) -> dic
 
 
 def ha_sforzo(p: dict) -> bool:
-    """Solo Claude (Code o API) capisce lo sforzo."""
-    return p["tipo"] in ("claude_code", "anthropic")
+    """Lo capiscono Claude (Code o API) e Codex."""
+    return p["tipo"] in ("claude_code", "codex", "anthropic")
 
 
 def _chiave(p: dict, cfg: dict) -> str:
@@ -207,16 +222,38 @@ def claude_exe() -> str | None:
     return os.environ.get("PEDIT_CLAUDE") or shutil.which("claude")
 
 
+def codex_exe() -> str | None:
+    return os.environ.get("PEDIT_CODEX") or shutil.which("codex")
+
+
+def _casa_codex() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
+
+
+def _modelli(p: dict) -> list[str]:
+    """I modelli da proporre. Quelli di Codex dipendono dall'account: li ha gia' scritti lui."""
+    if p["tipo"] != "codex":
+        return p.get("modelli", [])
+    try:
+        d = json.loads((_casa_codex() / "models_cache.json").read_text(encoding="utf-8"))
+        return ["", *[m["slug"] for m in d["models"] if m.get("visibility") == "list"][:8]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return p["modelli"]
+
+
 def _pronto(p: dict, cfg: dict) -> str | None:
     """None se il provider si puo' usare, altrimenti il motivo in parole."""
     if p["tipo"] == "claude_code":
         return None if claude_exe() else (
             "Claude Code is not installed on this computer: "
             "npm install -g @anthropic-ai/claude-code, then run `claude` once to sign in")
+    if p["tipo"] == "codex":
+        return None if codex_exe() else (
+            "Codex is not installed on this computer: "
+            "npm install -g @openai/codex, then run `codex login` once to sign in")
     if p["tipo"] == "anthropic":
-        try:
-            import anthropic  # noqa: F401
-        except ImportError:
+        # senza importarlo: a freddo sono secondi, e lo stato lo chiede ogni apertura della pagina
+        if importlib.util.find_spec("anthropic") is None:
             return "the anthropic package is missing: pip install anthropic"
         if not _chiave(p, cfg) and not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
             return "paste the Anthropic API key"
@@ -242,7 +279,7 @@ def stato() -> dict:
         k = _chiave(p, cfg)
         elenco.append({
             "id": p["id"], "nome": p["nome"], "tipo": p["tipo"], "vuole_chiave": p["chiave"],
-            "nota": p.get("nota", ""), "modello": _modello(p, cfg), "modelli": p.get("modelli", []),
+            "nota": p.get("nota", ""), "modello": _modello(p, cfg), "modelli": _modelli(p),
             "indirizzo": _indirizzo(p, cfg), "indirizzo_modificabile": p["tipo"] == "openai",
             "chiave": _maschera(k), "chiave_da_ambiente": bool(k) and p["id"] not in cfg["chiavi"],
             "pronto": _pronto(p, cfg) is None, "motivo": _pronto(p, cfg),
@@ -262,7 +299,7 @@ def stato() -> dict:
 
 def _scelta_automatica(cfg: dict) -> str:
     """Senza una scelta salvata: la prima cosa che funziona gia'."""
-    for pid in ("anthropic", "openai", "gemini", "openrouter", "claude_code"):
+    for pid in ("anthropic", "openai", "gemini", "openrouter", "claude_code", "codex"):
         p = provider(pid)
         if _pronto(p, cfg) is None:
             return pid
@@ -562,6 +599,80 @@ def run_openai(p: dict, cfg: dict, system: str, tools: list[dict], history: list
 
 
 # --------------------------------------------------------------------------
+# agenti installati sul computer: un processo che scrive un evento JSON per riga
+# --------------------------------------------------------------------------
+
+
+def _ferma(proc: subprocess.Popen) -> None:
+    """Ferma il processo e i suoi figli: ``claude`` e ``codex`` sono spesso un guscio attorno al vero."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)   # il gruppo e' suo: start_new_session
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
+def _eventi(args: list[str], prompt: str, cwd: str | None, env: dict, fermo: Callable[[], bool],
+            esito: dict) -> Iterator[dict]:
+    """Avvia il processo, gli passa ``prompt`` e legge i suoi eventi.
+
+    ``esito`` si riempie alla fine: ``codice`` d'uscita, ``errore`` (la coda di
+    stderr), ``fermato`` se l'ha interrotto l'utente. OSError se non parte.
+    """
+    proc = subprocess.Popen(
+        args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=cwd or None, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        start_new_session=os.name != "nt")
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    esito.update(codice=None, errore="", fermato=False)
+    coda = bytearray()
+
+    def leggi_errori() -> None:
+        # va svuotato mentre lavora: a tubo pieno il processo si blocca
+        for riga in proc.stderr:
+            coda.extend(riga)
+            del coda[:-8000]
+
+    def sorveglia() -> None:
+        # la lettura dell'uscita blocca: "ferma" lo ascolta un filo a parte
+        while proc.poll() is None:
+            if fermo():
+                esito["fermato"] = True
+                _ferma(proc)
+                return
+            time.sleep(0.2)
+
+    lettore = threading.Thread(target=leggi_errori, daemon=True)
+    lettore.start()
+    threading.Thread(target=sorveglia, daemon=True).start()
+    try:
+        try:
+            proc.stdin.write(prompt.encode("utf-8"))
+            proc.stdin.close()
+        except OSError:
+            pass   # uscito subito: il motivo e' in stderr
+        for raw in proc.stdout:
+            try:
+                ev = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                yield ev
+        esito["codice"] = proc.wait()
+        lettore.join(2)
+        esito["errore"] = bytes(coda).decode("utf-8", "replace").strip()
+    finally:
+        _ferma(proc)
+
+
+# --------------------------------------------------------------------------
 # motore: Claude Code installato sul computer
 # --------------------------------------------------------------------------
 
@@ -660,43 +771,14 @@ def run_claude_code(p: dict, cfg: dict, stato_chat: dict, contenuto: list[dict],
     prompt = "\n\n".join(c["text"] if c["type"] == "text" else f"(immagine: {c['path']})"
                          for c in contenuto)
     env = {**os.environ}
-    env.pop("CLAUDECODE", None)
+    env.pop("CLAUDECODE", None)   # avviato da dentro un'altra sessione non deve credersi annidato
     # ask_user aspetta che l'utente risponda nell'editor: puo' volerci un po'
-    env.setdefault("MCP_TOOL_TIMEOUT", "1800000")  # avviato da dentro un'altra sessione non deve credersi annidato
+    env.setdefault("MCP_TOOL_TIMEOUT", "1800000")
+    esito: dict[str, Any] = {}
+    aperti: dict[str, str] = {}
+    scritto = False   # c'e' gia' del testo: un blocco nuovo va staccato dal precedente
     try:
-        proc = subprocess.Popen(
-            args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=cwd or None, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError as exc:
-        yield {"type": "error", "message": f"cannot start Claude Code: {exc}"}
-        return
-    # la lettura dell'uscita blocca: e' un filo a parte che ferma il processo
-    # quando l'utente preme "ferma"
-    import threading
-    import time
-
-    fermato = threading.Event()
-
-    def sorveglia() -> None:
-        while proc.poll() is None:
-            if fermo():
-                fermato.set()
-                proc.kill()
-                return
-            time.sleep(0.2)
-
-    threading.Thread(target=sorveglia, daemon=True).start()
-    try:
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(prompt.encode("utf-8"))
-        proc.stdin.close()
-        aperti: dict[str, str] = {}
-        scritto = False   # c'e' gia' del testo: un blocco nuovo va staccato dal precedente
-        for raw in proc.stdout:
-            try:
-                ev = json.loads(raw.decode("utf-8", "replace"))
-            except ValueError:
-                continue
+        for ev in _eventi(args, prompt, cwd, env, fermo, esito):
             tipo = ev.get("type")
             if ev.get("session_id"):
                 stato_chat["sessione"] = ev["session_id"]
@@ -742,17 +824,203 @@ def run_claude_code(p: dict, cfg: dict, stato_chat: dict, contenuto: list[dict],
                     yield {"type": "error", "message": str(ev.get("result") or ev.get("subtype"))[:400]}
                 else:
                     yield {"type": "done"}
-        code = proc.wait()
-        if fermato.is_set():
-            yield {"type": "stopped"}
+    except OSError as exc:
+        yield {"type": "error", "message": f"cannot start Claude Code: {exc}"}
+        return
+    if esito["fermato"]:
+        yield {"type": "stopped"}
+    elif esito["codice"] and esito["errore"]:
+        yield {"type": "error", "message": f"Claude Code: {esito['errore'][-400:]}"}
+
+
+# --------------------------------------------------------------------------
+# motore: Codex CLI installato sul computer
+# --------------------------------------------------------------------------
+
+SISTEMA_CODEX = """Stai lavorando dentro pedit, l'editor di immagini che l'utente ha aperto nel browser.
+Il documento aperto e' quello che vedi con gli strumenti del server MCP pedit (project_info
+per lo stato): non passare il parametro project, lavori gia' su quello giusto. Ogni modifica
+compare subito nell'editor dell'utente e si annulla con Ctrl+Z.
+
+Non e' un compito di programmazione: usa gli strumenti di pedit per tutto, non comandi di
+shell, e guarda il risultato con preview prima di dire che e' fatto (grid=true per leggere
+le coordinate). Resta non distruttivo: livelli di regolazione, maschere, toppe su livelli
+nuovi. Prima di dire che hai finito chiama review_image.
+
+Non esportare mai di tua iniziativa: export_image solo se l'utente lo chiede, e l'editor
+gli chiede comunque conferma. Per le scelte che spettano all'utente (look, ritaglio,
+formato, quale versione tenere) usa ask_user di pedit, che gli mostra le domande con le
+opzioni nell'editor. Quando l'utente esprime una preferenza che vale oltre questo
+documento, salvala con remember.
+
+Scrivi sempre nella lingua in cui ti scrive l'utente (l'interfaccia e' in inglese), breve."""
+
+_NOTA_ACCESSO_CODEX = {
+    "editor": "",
+    "estensioni": """
+
+Oltre a pedit hai le skill e i server MCP che l'utente ha configurato in Codex: usali
+quando servono al lavoro. Le azioni rischiose vengono rifiutate: se ne serve una, chiedila
+all'utente con ask_user.""",
+    "completo": """
+
+L'utente ti ha dato accesso completo al computer: comandi, file e server MCP senza
+richieste di permesso. Usalo per il lavoro che ti chiede e niente di piu'. Prima di
+cancellare, sovrascrivere, inviare o pubblicare qualcosa fuori dal documento chiedi
+conferma con ask_user.""",
+}
+
+
+def _server_codex() -> set[str]:
+    """I nomi dei server MCP nella configurazione di Codex (che pedit non modifica mai)."""
+    import tomllib
+
+    try:
+        with open(_casa_codex() / "config.toml", "rb") as f:
+            return set(tomllib.load(f).get("mcp_servers") or {})
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def argomenti_accesso_codex(cfg: dict) -> list[str]:
+    """Le opzioni di Codex per il livello di accesso scelto.
+
+    editor: senza la configurazione dell'utente e con i comandi in sola lettura.
+    estensioni: skill e server MCP dell'utente, le azioni rischiose le valuta il
+    revisore automatico di Codex. completo: nessun permesso da chiedere.
+    """
+    accesso = cfg.get("accesso", "editor")
+    if accesso == "editor":
+        return ["--ignore-user-config", "-s", "read-only", "-c", "approval_policy=never"]
+    out = []
+    for nome in sorted(set(cfg.get("server_spenti") or []) & _server_codex()):
+        if re.fullmatch(r"[\w-]+", nome):
+            out += ["-c", f"mcp_servers.{nome}.enabled=false"]
+    if accesso == "completo":
+        return [*out, "--dangerously-bypass-approvals-and-sandbox"]
+    return [*out, "--approve-for-me"]
+
+
+def _comando_codex(exe: str) -> list[str]:
+    """``codex.cmd`` di npm e' un guscio attorno a node: meglio node, senza passare da ``cmd``."""
+    if exe.lower().endswith((".cmd", ".bat")):
+        js = Path(exe).parent / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+        node = shutil.which("node", path=str(Path(exe).parent)) or shutil.which("node")
+        if js.is_file() and node:
+            return [node, str(js)]
+        return ["cmd", "/c", exe]
+    return [exe]
+
+
+def run_codex(p: dict, cfg: dict, stato_chat: dict, contenuto: list[dict], mcp_url: str,
+              cwd: str | None, fermo: Callable[[], bool] = _mai) -> Iterator[dict]:
+    exe = codex_exe()
+    if not exe:
+        yield {"type": "error", "message": _pronto(p, cfg)}
+        return
+    # solo gli strumenti di pedit sono approvati in partenza: si annullano con Ctrl+Z, e
+    # l'export lo conferma comunque l'utente. I valori non-TOML Codex li prende come testo.
+    args = [*_comando_codex(exe), "exec", "--json", "--skip-git-repo-check", *argomenti_accesso_codex(cfg),
+            "-c", f"mcp_servers.pedit.url={mcp_url}",
+            "-c", "mcp_servers.pedit.default_tools_approval_mode=approve",
+            # ask_user aspetta che l'utente risponda nell'editor: puo' volerci un po'
+            "-c", "mcp_servers.pedit.tool_timeout_sec=1800"]
+    modello = _modello(p, cfg)
+    if modello:
+        if not re.fullmatch(r"[\w.:/][\w.:/-]*", modello):
+            yield {"type": "error", "message": f"invalid model name: {modello!r}"}
             return
-        if code != 0:
-            err = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", "replace").strip()
-            if err:
-                yield {"type": "error", "message": f"Claude Code: {err[-400:]}"}
-    finally:
-        if proc.poll() is None:
-            proc.kill()
+        args += ["-m", modello]
+    if cfg.get("sforzo"):
+        args += ["--effort", cfg["sforzo"]]
+    args += [f"--image={c['path']}" for c in contenuto if c["type"] == "image"]
+    sessione = stato_chat.get("sessione")
+    if sessione:
+        args += ["resume", sessione]
+    args.append("-")
+
+    testi = [c["text"] for c in contenuto if c["type"] == "text"]
+    regole = SISTEMA_CODEX + _NOTA_ACCESSO_CODEX[cfg["accesso"]]
+    if not sessione or stato_chat.get("regole") != cfg["accesso"]:
+        testi.insert(0, f"<istruzioni>\n{regole}\n</istruzioni>")
+    env = {**os.environ}
+    # la cartella di lavoro: quella del documento, mai quella da cui e' partito l'editor
+    dove = cwd or str(_file().parent)
+    esito: dict[str, Any] = {}
+    partito = scritto = finito = False
+    try:
+        for ev in _eventi(args, "\n\n".join(testi), dove, env, fermo, esito):
+            tipo = ev.get("type")
+            it = ev.get("item") or {}
+            cosa = it.get("type")
+            if tipo == "thread.started":
+                stato_chat["sessione"] = ev.get("thread_id")
+            elif tipo == "turn.started":
+                partito = True
+                stato_chat["regole"] = cfg["accesso"]
+                yield {"type": "thinking"}
+            elif tipo == "turn.completed":
+                finito = True
+                yield {"type": "done"}
+            elif tipo in ("turn.failed", "error"):
+                e = ev.get("error") or ev
+                testo = str(e.get("message") if isinstance(e, dict) else e)
+                # "Reconnecting... 2/5": ci riprova da solo
+                if tipo == "turn.failed" or "reconnecting" not in testo.lower():
+                    if not finito:
+                        yield {"type": "error", "message": _frase_codex(testo)}
+                    finito = True
+            elif cosa == "agent_message" and tipo == "item.completed":
+                yield {"type": "text", "text": ("\n\n" if scritto else "") + it.get("text", "")}
+                scritto = True
+            elif cosa in ("mcp_tool_call", "command_execution", "web_search", "file_change"):
+                if cosa == "mcp_tool_call":
+                    nome = it.get("tool", "") if it.get("server") == "pedit" else \
+                        f"{it.get('server')}: {it.get('tool')}"
+                    dati = it.get("arguments") if isinstance(it.get("arguments"), dict) else {}
+                else:
+                    nome = cosa
+                    dati = {k: it[k] for k in ("command", "query") if it.get(k)}
+                if tipo == "item.started":
+                    yield {"type": "tool", "name": nome, "input": dati}
+                elif tipo == "item.completed":
+                    if it.get("status") in ("failed", "declined") or it.get("error"):
+                        yield {"type": "tool_error", "name": nome, "message": _errore_strumento(it)}
+                    else:
+                        yield {"type": "tool_done", "name": nome}
+    except OSError as exc:
+        yield {"type": "error", "message": f"cannot start Codex: {exc}"}
+        return
+    if esito["fermato"]:
+        yield {"type": "stopped"}
+    elif sessione and not partito:
+        # la sessione non c'e' piu': il prossimo messaggio ne apre una con la conversazione in parole
+        stato_chat.update({"sessione": None, "memoria_inviata": None})
+        yield {"type": "error", "message": "Codex could not resume this conversation: send the message again"}
+    elif not finito:
+        yield {"type": "error", "message": "Codex: " + (esito["errore"][-400:] or "stopped without an answer")}
+
+
+def _frase_codex(testo: str) -> str:
+    """Certi errori arrivano come JSON dentro il testo: serve la frase."""
+    try:
+        e = json.loads(testo)
+        testo = str((e.get("error") or {}).get("message") or testo)
+    except (ValueError, AttributeError):
+        pass
+    return testo[:400]
+
+
+def _errore_strumento(it: dict) -> str:
+    e = it.get("error")
+    if isinstance(e, dict) and e.get("message"):
+        return str(e["message"])[:300]
+    ris = it.get("result")
+    if isinstance(ris, dict):
+        testo = " ".join(x.get("text", "") for x in ris.get("content") or [] if isinstance(x, dict))
+        if testo.strip():
+            return testo[:300]
+    return str(it.get("aggregated_output") or e or "failed")[-300:]
 
 
 # --------------------------------------------------------------------------

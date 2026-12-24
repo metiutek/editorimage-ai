@@ -15,10 +15,12 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 import time
 import urllib.parse
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,8 @@ class Store:
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._batch = 0
+        # UI, assistente e agente MCP modificano da thread diversi: una modifica per volta
+        self._mutex = threading.RLock()
         self.version = 0
         # chiamata dopo ogni modifica conclusa: la UI si aggiorna anche quando a
         # modificare e' l'agente. Stesso Store, un solo scrittore.
@@ -200,10 +204,9 @@ class Store:
         return d
 
     # ---- undo/redo -----------------------------------------------------
-    def _touch(self) -> None:
-        if self._batch:
-            return
-        self._undo.append(self.project.to_dict())
+    def _ricorda(self, prima: dict) -> None:
+        """``prima`` diventa il passo da annullare; il futuro di prima non esiste piu'."""
+        self._undo.append(prima)
         if len(self._undo) > MAX_HISTORY:
             self._undo.pop(0)
         self._redo.clear()
@@ -230,50 +233,61 @@ class Store:
             finally:
                 self._batch -= 1
             return
-        self._undo.append(self.project.to_dict())
-        if len(self._undo) > MAX_HISTORY:
-            self._undo.pop(0)
-        self._redo.clear()
-        self._batch = 1
+        with self._mutex:
+            prima = self.project.to_dict()
+            self._batch = 1
+        # il mutex non resta preso: un batch dell'agente lavora anche da altri thread
         try:
             yield self
-        except Exception:
-            self.project = Project.from_obj(self._undo.pop())
+        except BaseException:   # anche un turno annullato non lascia le cose a meta'
+            self.project = Project.from_obj(prima)
             self.version += 1
             raise
         finally:
             self._batch = 0
-        self._done()
+        with self._mutex:
+            self._ricorda(prima)
+            self._done()
 
     def undo(self) -> dict:
-        if not self._undo:
-            raise EditError("nothing to undo")
-        self._redo.append(self.project.to_dict())
-        self.project = Project.from_obj(self._undo.pop())
-        self._done()
+        with self._mutex:
+            if not self._undo:
+                raise EditError("nothing to undo")
+            self._redo.append(self.project.to_dict())
+            self.project = Project.from_obj(self._undo.pop())
+            self._done()
         return {"undo": len(self._undo), "redo": len(self._redo)}
 
     def redo(self) -> dict:
-        if not self._redo:
-            raise EditError("nothing to redo")
-        self._undo.append(self.project.to_dict())
-        self.project = Project.from_obj(self._redo.pop())
-        self._done()
+        with self._mutex:
+            if not self._redo:
+                raise EditError("nothing to redo")
+            self._undo.append(self.project.to_dict())
+            self.project = Project.from_obj(self._redo.pop())
+            self._done()
         return {"undo": len(self._undo), "redo": len(self._redo)}
 
     @contextmanager
     def _edit(self):
         """Una modifica semplice: snapshot prima, salvataggio dopo, e se fallisce si torna com'era."""
-        prima = self.project.to_dict() if not self._batch else None
-        self._touch()
-        try:
-            yield
-        except Exception:
-            if prima is not None:
+        with self._mutex:
+            if self._batch:
+                yield
+                return
+            prima = self.project.to_dict()
+            try:
+                yield
+            except Exception:
+                # la cronologia non si tocca: una modifica rifiutata non cancella il redo
                 self.project = Project.from_obj(prima)
-                self._undo.pop()
-            raise
-        self._done()
+                raise
+            self._ricorda(prima)
+            self._done()
+
+    def copia(self) -> Project:
+        """Copia coerente del documento, da renderizzare mentre altri lo modificano."""
+        with self._mutex:
+            return Project.from_obj(self.project.to_dict())
 
     # ---- lettura -------------------------------------------------------
     def summary(self, detail: str = "normal") -> dict:
@@ -330,6 +344,11 @@ class Store:
             cloni = sum(1 for st in ly.strokes if st.clone)
             if cloni:
                 v["clone_strokes"] = cloni
+            punti = [(st.size / 2, x, y) for st in ly.strokes for x, y in st.points] if detail == "full" else []
+            if punti:   # dove si puo' afferrare con il mouse
+                x0, y0 = min(x - r for r, x, _ in punti), min(y - r for r, _, y in punti)
+                v["bounds"] = [round(n, 1) for n in (x0, y0, max(x + r for r, x, _ in punti) - x0,
+                                                     max(y + r for r, _, y in punti) - y0)]
         if ly.clip:
             v["clip"] = True
         if ly.type == "group":
@@ -383,6 +402,11 @@ class Store:
         while f"{base} {n}" in nomi:
             n += 1
         return f"{base} {n}"
+
+    @staticmethod
+    def _indice(index: Any, lista: list, cosa: str) -> None:
+        if not -len(lista) <= int(index) < len(lista):
+            raise EditError(f"{cosa} index {index} out of range: there are {len(lista)}")
 
     @staticmethod
     def _probe(path: str) -> tuple[int, int]:
@@ -854,8 +878,9 @@ class Store:
         ly = self._layer(layer)
         if ly.type != "paint" or not ly.strokes:
             raise EditError("no strokes to remove")
+        self._indice(index, ly.strokes, "stroke")
         with self._edit():
-            ly.strokes.pop(index)
+            ly.strokes.pop(int(index))
         return {"layer": ly.id, "strokes": len(ly.strokes)}
 
     # ---- livelli: proprieta' -------------------------------------------
@@ -936,6 +961,41 @@ class Store:
                 ly.flip_v = bool(flip_v)
         return self.layer_view(ly)
 
+    def _trasla(self, ly: Layer, dx: float, dy: float, maschera: bool = False) -> None:
+        if ly.type in PLACED_TYPES:
+            ly.x += dx
+            ly.y += dy
+        for st in ly.strokes + (ly.mask.strokes if ly.mask and maschera else []):
+            st.points = [[px + dx, py + dy] for px, py in st.points]
+        if maschera and ly.mask and ly.mask.box:
+            b = ly.mask.box
+            ly.mask.box = [b[0] + dx, b[1] + dy, b[2], b[3]]
+        for c in ly.children:
+            self._trasla(c, dx, dy, maschera=True)
+
+    def nudge_layers(self, layers: list[str] | str, dx: float = 0, dy: float = 0) -> dict:
+        """Sposta uno o piu' livelli insieme di (dx, dy) pixel del documento.
+
+        Vale anche per i gruppi (si muove tutto il contenuto, maschere comprese)
+        e per le pennellate. La maschera del livello indicato resta dov'e', come
+        con set_transform: e' una zona dell'immagine finale.
+        """
+        if isinstance(layers, str):
+            layers = [layers]
+        if not layers:
+            raise EditError("which layers? pass layers=[ids or names]")
+        scelti = {ly.id: ly for ly in (self._layer(x) for x in layers)}
+        # un livello dentro un gruppo scelto si muove gia' con lui
+        dentro = {c.id for g in scelti.values() for c in self.project.walk(g.children)}
+        mossi = [ly for k, ly in scelti.items() if k not in dentro]
+        for ly in mossi:
+            if ly.type in ("fill", "adjustment"):
+                raise EditError(f"a {ly.type} layer covers the whole canvas: there is nothing to move")
+        with self._edit():
+            for ly in mossi:
+                self._trasla(ly, float(dx), float(dy))
+        return {"moved": [ly.id for ly in mossi], "dx": dx, "dy": dy}
+
     def align_layer(self, layer: str, h: str | None = "center", v: str | None = "middle",
                     margin: float = 0) -> dict:
         """Allinea un livello alla tela: h left/center/right, v top/middle/bottom, margine in px."""
@@ -944,6 +1004,8 @@ class Store:
             raise EditError(f"h must be one of {', '.join(ALIGN_H)}")
         if v is not None and v not in ALIGN_V:
             raise EditError(f"v must be one of {', '.join(ALIGN_V)}")
+        if ly.type not in PLACED_TYPES:
+            raise EditError(f"a {ly.type} layer covers the whole canvas: there is nothing to align")
         w, hh = render.content_size(ly, self.project, self.base_dir)
         W, H = self.project.width, self.project.height
         with self._edit():
@@ -1077,15 +1139,63 @@ class Store:
         for c in ly.children:
             self._nuovi_id(c)
 
-    def duplicate_layer(self, layer: str, name: str | None = None) -> dict:
+    def duplicate_layer(self, layer: str, name: str | None = None, dx: float = 0, dy: float = 0) -> dict:
         ly = self._layer(layer, edit=False)
         with self._edit():
             nuovo = copy.deepcopy(ly)
             self._nuovi_id(nuovo)
             nuovo.name = self._nome(name or f"{ly.name} copy")
             nuovo.locked = False
+            self._trasla(nuovo, float(dx), float(dy))
             self.project.container(ly.id).insert(self.project.index_of(ly.id) + 1, nuovo)
         return self.layer_view(nuovo)
+
+    def copy_layers(self, layers: list[str] | str) -> dict:
+        """I livelli come dati, con i loro asset: da incollare qui o in un altro documento.
+
+        Non modifica niente. I percorsi degli asset sono assoluti, cosi' reggono
+        anche dove la cartella del documento e' un'altra.
+        """
+        ids = {self._layer(x, edit=False).id for x in ([layers] if isinstance(layers, str) else layers)}
+        dentro = {c.id for g in self.project.walk() if g.id in ids for c in self.project.walk(g.children)}
+        scelti = [ly for ly in self.project.walk() if ly.id in ids - dentro]
+        usati = {a for ly in self.project.walk(scelti) for a in (ly.asset, ly.mask and ly.mask.asset) if a}
+        asset = [{**to_dict(a), "path": str(render.resolve(a.path, self.base_dir).resolve())}
+                 for a in self.project.assets if a.id in usati]
+        return {"layers": [to_dict(ly) for ly in scelti], "assets": asset}
+
+    def paste_layers(self, data: dict, above: str | None = None, dx: float = 0, dy: float = 0) -> dict:
+        """Incolla cio' che ha dato ``copy_layers``, in ordine, sopra ``above`` (o in cima)."""
+        try:
+            pezzo = Project.from_obj({"layers": data["layers"], "assets": data.get("assets") or []})
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise EditError(f"this is not something copied from pedit: {exc}") from exc
+        if not pezzo.layers:
+            raise EditError("nothing to paste")
+        with self._edit():
+            nuovi_asset: dict[str, str] = {}
+            for a in pezzo.assets:
+                qui = next((x for x in self.project.assets if x.id == a.id), None)
+                if qui is None or render.resolve(qui.path, self.base_dir).resolve() != Path(a.path):
+                    self._probe(a.path)
+                    ident = a.id if qui is None else new_id("a")
+                    nuovi_asset[a.id] = ident
+                    self.project.assets.append(replace(a, id=ident, path=self._percorso_asset(Path(a.path))))
+            for ly in pezzo.walk():
+                ly.asset = nuovi_asset.get(ly.asset, ly.asset)
+                if ly.mask:
+                    ly.mask.asset = nuovi_asset.get(ly.mask.asset, ly.mask.asset)
+                for a in (ly.asset, ly.mask and ly.mask.asset):
+                    if a:
+                        self.project.asset(a)   # KeyError: mancava fra i dati
+            for ly in pezzo.layers:
+                self._nuovi_id(ly)
+                ly.name = self._nome(ly.name)
+                ly.locked = False
+                self._trasla(ly, float(dx), float(dy))
+                self._insert(ly, above=above)
+                above = ly.id
+        return {"pasted": [ly.id for ly in pezzo.layers]}
 
     def remove_layer(self, layer: str) -> dict:
         ly = self._layer(layer)
@@ -1167,11 +1277,13 @@ class Store:
         with self._edit():
             ly.effects.pop(int(index))
             if ly.type == "adjustment" and not ly.effects:
-                self.project.layers.remove(ly)
+                # una regolazione senza filtri non fa niente; puo' stare dentro un gruppo
+                self.project.container(ly.id).remove(ly)
         return {"layer": ly.id, "effects": [x.type for x in ly.effects]}
 
     def move_effect(self, layer: str, index: int, to: int) -> dict:
         ly = self._layer(layer)
+        self._indice(index, ly.effects, "effect")
         with self._edit():
             e = ly.effects.pop(int(index))
             ly.effects.insert(int(to), e)
@@ -1264,6 +1376,7 @@ class Store:
         ly = self._layer(layer)
         if ly.mask is None or not ly.mask.strokes:
             raise EditError("the mask has no strokes")
+        self._indice(index, ly.mask.strokes, "stroke")
         with self._edit():
             ly.mask.strokes.pop(int(index))
         return self.layer_view(ly)
@@ -1276,15 +1389,8 @@ class Store:
 
     # ---- tela ------------------------------------------------------------
     def _sposta_tutto(self, dx: float, dy: float) -> None:
-        for ly in self.project.walk():
-            if ly.type in PLACED_TYPES:
-                ly.x += dx
-                ly.y += dy
-            for st in ly.strokes + (ly.mask.strokes if ly.mask else []):
-                st.points = [[px + dx, py + dy] for px, py in st.points]
-            if ly.mask and ly.mask.box:
-                b = ly.mask.box
-                ly.mask.box = [b[0] + dx, b[1] + dy, b[2], b[3]]
+        for ly in self.project.layers:
+            self._trasla(ly, dx, dy, maschera=True)
 
     def crop_canvas(self, x: float, y: float, width: float, height: float) -> dict:
         """Ritaglia la tela: i livelli restano interi (il ritaglio si disfa senza perdite)."""
