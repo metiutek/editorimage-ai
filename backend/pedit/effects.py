@@ -378,9 +378,10 @@ def s_drop_shadow(a, p, ctx):
     dx, dy = int(round(p["dx"] * s)), int(round(p["dy"] * s))
     sh = np.zeros_like(alpha)
     h, w = alpha.shape
-    ys, xs = slice(max(dy, 0), h + min(dy, 0)), slice(max(dx, 0), w + min(dx, 0))
-    ys2, xs2 = slice(max(-dy, 0), h + min(-dy, 0)), slice(max(-dx, 0), w + min(-dx, 0))
-    sh[ys, xs] = alpha[ys2, xs2]
+    if abs(dx) < w and abs(dy) < h:   # oltre, l'ombra cade tutta fuori
+        ys, xs = slice(max(dy, 0), h + min(dy, 0)), slice(max(dx, 0), w + min(dx, 0))
+        ys2, xs2 = slice(max(-dy, 0), h + min(-dy, 0)), slice(max(-dx, 0), w + min(-dx, 0))
+        sh[ys, xs] = alpha[ys2, xs2]
     sh = _blur_arr(sh, p["blur"] * s) * p["opacity"]
     return _over(a, _solid(alpha.shape, p["color"], sh))
 
@@ -536,6 +537,15 @@ REGISTRY: dict[str, dict[str, Any]] = {
     "color_overlay": {"kind": "style", "group": "style", "fn": s_color_overlay, "desc": "Fill the shape with a color",
                       "params": {"color": C("#ff0000"), "opacity": N(1.0, 0, 1, "opacity")}},
 }
+
+
+# Ogni pixel dipende solo da se stesso: il render li applica a zone e in parallelo.
+# Un filtro nuovo che guarda i vicini, le coordinate o le misure dell'immagine NON va qui.
+PUNTUALI = ("brightness", "contrast", "exposure", "gamma", "saturation", "vibrance", "temperature", "tint",
+            "hue", "levels", "curves", "shadows_highlights", "color_match", "grayscale", "sepia", "invert",
+            "posterize", "threshold", "color_overlay")
+for _nome in PUNTUALI:
+    REGISTRY[_nome]["puntuale"] = True
 
 
 def spec(name: str) -> dict:

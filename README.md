@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MCP%20tools-82-blueviolet?style=flat-square" alt="82 MCP tools"/>
+  <img src="https://img.shields.io/badge/MCP%20tools-83-blueviolet?style=flat-square" alt="83 MCP tools"/>
   <a href="https://glama.ai/mcp/servers/metiutek/editorimage-ai"><img src="https://glama.ai/mcp/servers/metiutek/editorimage-ai/badges/score.svg" alt="pedit MCP server on Glama"/></a>
   <img src="https://img.shields.io/badge/AI-local%20or%20your%20API%20key-brightgreen?style=flat-square" alt="Local AI or your own API key"/>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square" alt="Python 3.10+"/>
@@ -75,7 +75,7 @@ never rewritten, and every step undoes with Ctrl+Z.
 
 | | |
 |---|---|
-| **An agent can actually edit** | 82 MCP tools that are the *same* operations as the buttons: layers and groups, clipping masks, painted masks, transforms, 33 filters and styles, 27 blend modes, looks, clone stamp, pixel art, crop, resize, AI tools, web search, export. |
+| **An agent can actually edit** | 83 MCP tools that are the *same* operations as the buttons: layers and groups, clipping masks, painted masks, transforms, 33 filters and styles, 27 blend modes, looks, clone stamp, pixel art, crop, resize, AI tools, web search, export. |
 | **Pixel art, cell by cell** | A pixel layer is a grid of cells stored as text: `add_pixel_layer(rows=["..aa..", ".abba."], palette={…})` draws a sprite at once, `pixel_paint` colors cells, lines, rectangles, ellipses and flood fills, `pixel_read` gives the grid back as ASCII art so the agent checks what it drew, and `preview(layer=…, grid=true)` numbers the cells. `source=<layer>` pixelates a photo into a few colors; changing a palette entry recolors the whole sprite. In the editor the brush paints whole cells. |
 | **The agent sees what it did** | `preview` returns the real rendered image (with an optional coordinate grid, or zoomed on a box). `analyze_image` measures exposure, clipping, colour cast and sharpness, so corrections are measured, not guessed. |
 | **It checks its own work** | `review_image` flags text cut by the edge or unreadable on its background, layers off the canvas, blown highlights, upscaled images — each with the tool that fixes it. |
@@ -156,7 +156,7 @@ palette in the properties recolors the art.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ New · Open · Save · ↶↷ · Import · Generate · Auto enhance · AI models│
+│ New · Open · Save · ↶↷ · Import · Web · Generate · Auto enhance · …  │
 │ tool options (brush size, text, selection actions…)                  │
 ├────┬──────────────────────────────────────────┬──────────────────────┤
 │ ✥  │                                          │ Layers | Looks | AI  │
@@ -185,15 +185,22 @@ palette in the properties recolors the art.
 - **Looks of your own:** select a layer with filters and *Save as my look*; it shows up (pink border)
   in every document and deletes with ✕.
 - **Versions:** save a named version, compare it with the current image, go back (Ctrl+Z undoes it).
-- **Assistant:** Claude Code (your subscription, no key), Anthropic with a key, or any
+- **Assistant:** Claude Code or OpenAI Codex (the CLI on your computer, with your subscription: no
+  key), Anthropic with a key, or any
   OpenAI-compatible service (OpenAI, Gemini, OpenRouter, Ollama, LM Studio…). Point at an area
   (`+ area`) or a layer (`+ layer`) and refer to it in words. Exports always ask you first.
   The pill at the top switches model and effort in one click; the brain icon opens the memory it
   keeps across documents. In settings, choose what it may use: only the editor, also your skills,
-  MCP servers, plugins and Chrome, or full access to the computer (Claude Code only). Each
+  MCP servers, plugins and Chrome, or full access to the computer (Claude Code or Codex). Each
   document keeps its own conversation.
-- Drop images on the window to import them. Ctrl+Z/Y, Ctrl+S, Ctrl+J duplicate, Del delete,
-  0 fit, 1 = 100%, Ctrl+wheel zoom.
+- **By hand:** drag a layer and it moves live, snapping to edges and centers (Ctrl: no snap, Shift:
+  straight, Alt: drag a copy). Eight handles resize, the round one rotates. Shift+click or drag on
+  the empty area to select several layers and move them together. Double click a text to edit it on
+  the image. **Right click**, on the image or in the layer list, opens the menu.
+- **Images from anywhere:** the *Web* button, or drop / paste (Ctrl+V) an image, a file or a link.
+- **Shortcuts:** press `?` for the full list. Ctrl+Z/Y, Ctrl+C/X/V, Ctrl+J duplicate, Ctrl+A,
+  Ctrl+G group, Ctrl+] / Ctrl+[ order, arrows to nudge (Shift: 10 px), Del, Ctrl+S, Ctrl+Shift+E
+  export, 0 fit, 1 = 100%, Ctrl+wheel zoom, Space+drag pan.
 
 ## Command line
 
@@ -237,7 +244,7 @@ Ollama model — to caption a picture, a layer or an area, or to answer a questi
 
 **Which AI agents can edit images with pedit?**
 Any MCP client: Claude Code, Claude Desktop, Cursor, OpenAI Codex, VS Code, and the built-in assistant
-(Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio). The agent gets 82 tools and sees the real
+(Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio). The agent gets 83 tools and sees the real
 rendered result with `preview`.
 
 **Is my API key safe?**

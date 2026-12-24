@@ -166,7 +166,7 @@ def run(store: Any, stato_chat: dict, question: str, refs: list[dict] | None = N
     ``stato_chat`` tiene la cronologia nel formato del motore che l'ha prodotta:
     cambiando modello si ricomincia. ``precedente`` e' la conversazione gia' fatta
     sul documento, in parole: entra quando la cronologia riparte vuota (altro
-    modello, sessione di Claude Code persa), cosi' il contesto non si azzera.
+    modello, sessione dell'agente persa), cosi' il contesto non si azzera.
     """
     try:
         p, cfg = llm.attivo()
@@ -183,7 +183,7 @@ def run(store: Any, stato_chat: dict, question: str, refs: list[dict] | None = N
     if precedente and not stato_chat["messaggi"] and not stato_chat.get("sessione"):
         testi.append("Conversazione gia' avuta su questo documento (riprendi da qui, il documento "
                      "e' gia' in questo stato):\n" + precedente)
-    if p["tipo"] != "claude_code":
+    if p["tipo"] not in llm.AGENTI:
         # lo stato solo quando e' cambiato: la cronologia ha gia' il precedente
         stato = _state_block(store)
         if stato != stato_chat.get("stato_inviato"):
@@ -195,7 +195,7 @@ def run(store: Any, stato_chat: dict, question: str, refs: list[dict] | None = N
         testi.append(ricordi)
         stato_chat["memoria_inviata"] = ricordi
     tools: list[dict] = []
-    if p["tipo"] != "claude_code":
+    if p["tipo"] not in llm.AGENTI:
         tools = build_tools()
         if cfg["accesso"] != "editor":
             # skill e server MCP dell'utente: il primo turno li collega (secondi)
@@ -208,17 +208,18 @@ def run(store: Any, stato_chat: dict, question: str, refs: list[dict] | None = N
     testi += [testo_rif, question]
     contenuto: list[dict] = [*immagini, {"type": "text", "text": "\n\n".join(x for x in testi if x)}]
 
-    if p["tipo"] == "claude_code":
+    if p["tipo"] in llm.AGENTI:
         if not mcp_url:
             yield {"type": "error", "message": "the editor's MCP server is not running"}
             return
-        # Claude Code legge le immagini come file
+        # gli agenti leggono le immagini come file
         for c in contenuto:
             if c["type"] == "image" and c.get("path", "").startswith("("):
                 f = store.assets_dir() / "chat_riferimenti.png"
                 f.write_bytes(base64.b64decode(c["b64"]))
                 c["path"] = str(f)
-        yield from llm.run_claude_code(p, cfg, stato_chat, contenuto, mcp_url, store.base_dir, fermo)
+        agente = llm.run_codex if p["tipo"] == "codex" else llm.run_claude_code
+        yield from agente(p, cfg, stato_chat, contenuto, mcp_url, store.base_dir, fermo)
         return
     run_op = run_op or (lambda n, a: execute(store, n, a))
     motore = llm.run_anthropic if p["tipo"] == "anthropic" else llm.run_openai

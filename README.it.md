@@ -67,7 +67,7 @@ livello di regolazione, lo scontorno IA e' una *maschera*, la rimozione di un og
 
 | | |
 |---|---|
-| **Un agente modifica davvero** | 82 strumenti MCP che sono le *stesse* operazioni dei pulsanti: livelli e gruppi, maschere di ritaglio, maschere dipinte, trasformazioni, 33 filtri e stili, 27 metodi di fusione, look, timbro clone, pixel art, ritaglio, ridimensionamento, IA, ricerca sul web, export. |
+| **Un agente modifica davvero** | 83 strumenti MCP che sono le *stesse* operazioni dei pulsanti: livelli e gruppi, maschere di ritaglio, maschere dipinte, trasformazioni, 33 filtri e stili, 27 metodi di fusione, look, timbro clone, pixel art, ritaglio, ridimensionamento, IA, ricerca sul web, export. |
 | **Pixel art, cella per cella** | Un livello pixel e' una griglia di celle salvata come testo: `add_pixel_layer(rows=["..aa..", ".abba."], palette={…})` disegna uno sprite in un colpo, `pixel_paint` colora celle, linee, rettangoli, ellissi e riempimenti a secchiello, `pixel_read` restituisce la griglia come ASCII art cosi' l'agente controlla cio' che ha disegnato, e `preview(layer=…, grid=true)` numera le celle. `source=<livello>` riduce una foto a pochi colori; cambiare una voce della tavolozza ricolora tutto lo sprite. Nell'editor il pennello dipinge celle intere. |
 | **L'agente vede cosa ha fatto** | `preview` restituisce l'immagine renderizzata vera (con griglia di coordinate, o ingrandita su un riquadro). `analyze_image` misura esposizione, pixel bruciati, dominante, nitidezza. |
 | **Controlla il proprio lavoro** | `review_image` segnala testi tagliati o illeggibili sullo sfondo, livelli fuori tela, alte luci bruciate, immagini ingrandite — ognuno con lo strumento che lo sistema. |
@@ -126,6 +126,21 @@ Le celle si disegnano senza interpolare: restano nette a qualunque zoom e nell'e
 intero i quadratini sono esatti. Nell'editor il pulsante a griglia nel pannello livelli aggiunge un
 livello pixel: con il livello selezionato pennello e gomma dipingono celle intere sopra una griglia
 visibile, e la tavolozza nelle proprieta' ricolora il disegno.
+
+## L'interfaccia
+
+- **A mano:** trascini un livello e si muove dal vivo, agganciandosi a bordi e centri (Ctrl: senza
+  aggancio, Maiusc: dritto, Alt: trascina una copia). Otto maniglie ridimensionano, quella tonda
+  ruota. Maiusc+clic, o un riquadro tirato sul vuoto, seleziona piu' livelli da spostare insieme.
+  Doppio clic su un testo per scriverci sopra. **Tasto destro**, sull'immagine o nell'elenco dei
+  livelli, apre il menu.
+- **Immagini da ovunque:** pulsante *Web*, oppure trascini o incolli (Ctrl+V) un'immagine, un file o
+  un link.
+- **Scorciatoie:** `?` mostra l'elenco completo. Ctrl+Z/Y, Ctrl+C/X/V, Ctrl+J duplica, Ctrl+A,
+  Ctrl+G raggruppa, Ctrl+] / Ctrl+[ ordine, frecce (Maiusc: 10 px), Canc, Ctrl+S, Ctrl+Maiusc+E
+  esporta, 0 adatta, 1 = 100%, Ctrl+rotella zoom, Spazio+trascina sposta la vista.
+- **Assistente:** Claude Code o OpenAI Codex (il programma sul tuo computer, con il tuo abbonamento:
+  nessuna chiave), Anthropic con una chiave, o qualunque servizio compatibile OpenAI.
 
 ## Riga di comando
 

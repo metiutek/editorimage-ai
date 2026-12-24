@@ -73,7 +73,13 @@ function EffectEditor({ layer, effect, index, catalog, run }) {
   )
 }
 
-export default function Properties({ project, layer, catalog, run, selection, onAI, blendModes, openDialog, maskMode }) {
+const VERSI = [['left', null, 'Left'], ['center', null, 'Center'], ['right', null, 'Right'], [null, 'top', 'Top'], [null, 'middle', 'Middle'], [null, 'bottom', 'Bottom']]
+function Allinea({ onAllinea }) {
+  return <div className="row wrap allinea">{VERSI.map(([h, v, nome]) => (
+    <button key={nome} title={`Align to the canvas: ${nome.toLowerCase()}`} onClick={() => onAllinea(h, v)}>{nome}</button>))}</div>
+}
+
+export default function Properties({ project, layer, catalog, run, selection, onAI, blendModes, openDialog, maskMode, quanti, azioni, onResizeImage }) {
   if (!project) return null
   if (!layer) return (
     <div className="props">
@@ -88,14 +94,24 @@ export default function Properties({ project, layer, catalog, run, selection, on
           onChange={e => run('set_document', { background: e.target.checked ? 'transparent' : '#ffffff' })} /> transparent</label>
       </div>
       <div className="row wrap">
-        <button onClick={() => {
-          const w = prompt('New width in px (proportions kept):', project.width)
-          if (w) run('resize_image', { width: +w })
-        }}>Resize image…</button>
+        <button onClick={onResizeImage}>Resize image…</button>
         <button onClick={() => openDialog('expand')}><Icon name="expand" size={13} /> Expand canvas…</button>
         <button onClick={() => openDialog('describe', {})}><Icon name="eye2" size={13} /> Describe</button>
       </div>
       <p className="hint">Select a layer to edit it. Drag a box with the selection tool to mask, crop or remove things.</p>
+    </div>
+  )
+
+  if (quanti > 1) return (
+    <div className="props">
+      <h4>{quanti} layers selected</h4>
+      <div className="row wrap">
+        <button onClick={azioni.raggruppa}>Group</button><button onClick={azioni.duplica}>Duplicate</button>
+        <button onClick={() => azioni.imposta({ visible: false })}>Hide</button><button onClick={() => azioni.imposta({ visible: true })}>Show</button>
+        <button onClick={azioni.elimina}>Delete</button>
+      </div>
+      <Allinea onAllinea={azioni.allinea} />
+      <p className="hint">Drag them on the image, or use the arrow keys (Shift = 10 px). Each aligns to the canvas on its own.</p>
     </div>
   )
 
@@ -127,14 +143,15 @@ export default function Properties({ project, layer, catalog, run, selection, on
         <div className="grid2">
           <Num label="X" value={box[0]} onCommit={x => run('set_transform', { layer: L, x })} />
           <Num label="Y" value={box[1]} onCommit={y => run('set_transform', { layer: L, y })} />
-          <Num label="W" value={box[2]} onCommit={w => run('set_transform', { layer: L, width: w })} />
+          <Num label="W" value={box[2]} onCommit={w => (layer.type === 'shape' ? run('set_shape', { layer: L, w: w / (layer.scale || 1) }) : run('set_transform', { layer: L, width: w }))} />
+          <Num label="H" value={box[3]} onCommit={h => (layer.type === 'shape' ? run('set_shape', { layer: L, h: h / (layer.scale || 1) }) : run('set_transform', { layer: L, height: h }))} />
           <Num label="Rot°" value={layer.rotation || 0} onCommit={r => run('set_transform', { layer: L, rotation: r })} />
         </div>
         <div className="row">
-          <button onClick={() => run('align_layer', { layer: L, h: 'center', v: 'middle' })}>Center</button>
           <button onClick={() => run('set_transform', { layer: L, flip_h: !(layer.flip && layer.flip[0]) })}>Flip H</button>
           <button onClick={() => run('set_transform', { layer: L, flip_v: !(layer.flip && layer.flip[1]) })}>Flip V</button>
         </div>
+        <Allinea onAllinea={azioni.allinea} />
       </>}
 
       {layer.type === 'text' && <>
@@ -152,6 +169,12 @@ export default function Properties({ project, layer, catalog, run, selection, on
             </select></label>
           <label className="check"><input type="checkbox" checked={!!layer.style.bold}
             onChange={e => run('set_text', { layer: L, bold: e.target.checked })} /> bold</label>
+          <label className="numfield"><span>Align</span>
+            <select value={layer.style.align || 'left'} onChange={e => run('set_text', { layer: L, align: e.target.value })}>
+              <option>left</option><option>center</option><option>right</option></select></label>
+          <label className="check"><input type="checkbox" checked={!!layer.style.italic}
+            onChange={e => run('set_text', { layer: L, italic: e.target.checked })} /> italic</label>
+          <Num label="Wrap at" value={layer.style.max_width || 0} onCommit={v => run('set_text', { layer: L, max_width: Math.max(0, v) })} />
           <Num label="Outline" value={layer.style.stroke_width} onCommit={v => run('set_text', { layer: L, stroke_width: v })} />
           <Color label="Outline" value={layer.style.stroke_color} onCommit={v => run('set_text', { layer: L, stroke_color: v })} />
         </div>

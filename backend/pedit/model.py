@@ -58,11 +58,19 @@ def new_id(prefix: str) -> str:
 # --------------------------------------------------------------------------
 
 
+_SEMPLICI = {float, int, str, bool, type(None)}
+
+
 def to_dict(obj: Any) -> Any:
+    # e' la copia per undo, impronte e anteprime: gira a ogni modifica, su ogni punto di ogni pennellata
+    if type(obj) in _SEMPLICI:
+        return obj
+    if isinstance(obj, list):
+        if _SEMPLICI.issuperset(map(type, obj)):
+            return obj[:]
+        return [to_dict(v) for v in obj]
     if is_dataclass(obj):
         return {f.name: to_dict(getattr(obj, f.name)) for f in fields(obj)}
-    if isinstance(obj, list):
-        return [to_dict(v) for v in obj]
     if isinstance(obj, dict):
         return {k: to_dict(v) for k, v in obj.items()}
     return obj

@@ -22,7 +22,8 @@ const dom = new JSDOM(html.replace(/<script[^>]*src="[^"]*"[^>]*><\/script>/, ''
   url: 'http://127.0.0.1:8770/', pretendToBeVisual: true, runScripts: 'outside-only',
 })
 const w = dom.window
-w.fetch = async url => ({ ok: true, status: 200, text: async () => JSON.stringify(String(url).includes('/api/') ? stato : {}) })
+const chiamate = []
+w.fetch = async (url, init) => (chiamate.push(`${url} ${init?.body || ''}`), { ok: true, status: 200, text: async () => JSON.stringify(String(url).includes('/api/') ? stato : {}) })
 w.WebSocket = class { constructor() { setTimeout(() => {}, 0) } close() {} }
 w.ResizeObserver = class { observe() {} disconnect() {} }
 w.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {} })
@@ -41,5 +42,33 @@ assert.ok(w.document.querySelector('.chat'), 'chat must stay mounted while anoth
 assert.ok([...w.document.querySelectorAll('.chat-top button')].some(b => (b.title || '').startsWith('Chat history')), 'chat history button missing')
 assert.ok([...w.document.querySelectorAll('.chat-refs button')].some(b => b.textContent.includes('+ file')), 'attach file button missing')
 assert.ok(w.document.querySelector('.stage svg'), 'canvas missing')
+// gesti: scegliere, maniglie, menu del tasto destro, scorciatoie, finestra dei tasti
+const attesa = () => new Promise(r => setTimeout(r, 60))
+const tasto = (key, extra = {}) => w.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }))
+w.document.querySelector('.layer').dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+await attesa()
+assert.equal(w.document.querySelectorAll('.selbox .handle').length, 7, 'text layer: 4 corners, 2 sides, rotation')
+w.document.querySelector('.layer').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 }))
+await attesa()
+const voci = [...w.document.querySelectorAll('.menu [role=menuitem]')].map(b => b.textContent)
+for (const v of ['Edit text', 'Copy', 'Duplicate', 'Delete', 'Bring to front', 'Group', 'Flip horizontal', 'Lock'])
+  assert.ok(voci.some(x => x.startsWith(v)), `context menu: ${v} missing`)
+tasto('Escape')
+await attesa()
+assert.ok(!w.document.querySelector('.menu'), 'Esc must close the menu')
+tasto('?')
+await attesa()
+assert.ok(w.document.querySelector('.tasti'), 'shortcut list missing')
+chiamate.length = 0
+tasto('Delete')
+await attesa()
+assert.ok(!chiamate.some(c => c.includes('batch')), 'Delete must not touch layers while a window is open')
+tasto('Escape')
+await attesa()
+assert.ok(!w.document.querySelector('.modal-bg'), 'Esc must close the window')
+tasto('Delete')
+await attesa()
+assert.ok(chiamate.some(c => c.includes('/api/batch') && c.includes('remove_layer')), 'Delete must remove the selected layer')
+assert.deepEqual(errori, [])
 console.log('smoke ok')
 process.exit(0)

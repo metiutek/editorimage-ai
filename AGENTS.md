@@ -33,7 +33,7 @@ inventarti una diagnosi.
 
 ```bash
 pedit doctor                        # cosa c'e': rembg, OpenCV, ComfyUI, font, UI compilata
-pytest                              # ~250 test, ~35 s, niente rete ne' modelli
+pytest                              # ~280 test, ~50 s, niente rete ne' modelli
 cd frontend && npm run build && npm test
 ```
 
@@ -65,7 +65,7 @@ backend/pedit/
   analyze.py     misure (stats), correzione automatica (suggest_enhance), revisione (review)
   mcp_server.py  strumenti MCP          api.py  REST/WebSocket + /mcp per la UI
   chat.py        assistente: i suoi strumenti SONO quelli MCP (stessi schemi)
-  llm.py         motori: Claude Code, Anthropic, compatibili OpenAI; livello d'accesso e sforzo
+  llm.py         motori: Claude Code, Codex, Anthropic, compatibili OpenAI; livello d'accesso e sforzo
   estensioni.py  skill e server MCP dell'utente per i modelli via API (Claude Code li carica da se')
   memoria.py     memoria fra i documenti (~/.pedit/MEMORIA.md): remember / forget / memory
   conversazioni.py archivio delle chat in ~/.pedit/chat/<id>.json, ognuna legata al suo documento/foto
@@ -73,7 +73,9 @@ backend/pedit/
   domande.py     forma delle domande all'utente (ask_user, conferma export); l'attesa sta in api.chiedi
   aggiorna.py    pedit update: git pull e interfaccia ricompilata se serve
   cli.py         riga di comando
-frontend/src/    React + Vite: Canvas (SVG sopra il render del server), Layers, Properties, Chat
+frontend/src/    React + Vite: Canvas (SVG sopra il render del server), Layers, Properties, Chat,
+                 Menu (tasto destro), geometria.js (maniglie, aggancio, rotazioni: funzioni pure,
+                 provate da test-util.mjs); azioni e scorciatoie stanno in App.jsx
 ```
 
 **Regola che tiene in piedi tutto: ogni modifica al documento passa da `Store`.** UI, assistente,
@@ -110,6 +112,16 @@ Scelte non ovvie:
 - **Il rumore ha un seme**: il render deve restare una funzione pura.
 - **Anteprime in cache per impronta** (`api.Session.revision`, sha1 del documento): un undo
   ritrova le anteprime gia' fatte.
+
+- **Memorie del render** (`render.py`): livelli e prefissi del composito si riusano se la loro impronta
+  non cambia, e i filtri `puntuale` lavorano a tessere. Un filtro che guarda i pixel vicini **non** va
+  in `effects.PUNTUALI`. `tests/test_robustezza.py` pretende che memoria e render a freddo coincidano.
+- **Trascinamento dal vivo**: `/api/render?skip=ids&fast=1` (tutto il resto) piu' `/api/ghost?ids=`
+  (i livelli mossi, spostati con una matrice CSS); al rilascio parte una sola modifica. Piu'
+  operazioni in un solo undo: `/api/batch`.
+- **Codex** gira con `codex exec --json` e gli strumenti di pedit passati con `-c`: la configurazione
+  dell'utente (`~/.codex`) non si tocca mai. Nei test `CODEX_HOME` punta a una cartella vuota e
+  l'eseguibile e' finto (`PEDIT_CODEX`).
 
 Quando modifichi:
 

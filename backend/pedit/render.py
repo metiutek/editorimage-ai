@@ -12,32 +12,123 @@ i suoi filtri e lo rimescola attraverso la propria maschera.
 
 ``scale`` serve alle anteprime: si renderizza tutto piu' piccolo, e le
 lunghezze in pixel (sfocature, ombre, contorni, testo) scalano con lui.
+
+Velocita', senza cambiare i pixel:
+
+- un livello e' una *tessera* (array, x, y): solo il rettangolo che occupa, e
+  solo quello si fonde;
+- le operazioni che guardano un pixel per volta vanno a fasce di righe, che
+  stanno nella cache del processore, su piu' thread;
+- contenuti, tessere e composito sotto il livello che si sta modificando
+  restano in memoria (``_Memoria``, limitata in byte). La chiave e' l'impronta
+  di cio' che li determina, file compresi: il render resta una funzione pura.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import sys
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
+from typing import Any, Callable
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from . import effects as fx
 from . import pixelart
-from .model import IMAGE_EXTS, PLACED_TYPES, Layer, Project
+from .model import IMAGE_EXTS, PLACED_TYPES, Layer, Project, TextStyle, to_dict
+
+# --------------------------------------------------------------------------
+# memoria di lavoro e fasce
+# --------------------------------------------------------------------------
+
+MB = 1024 * 1024
+
+
+class _Memoria:
+    """Cache LRU limitata in byte, usabile da piu' thread. I valori non si modificano mai."""
+
+    def __init__(self, massimo: int):
+        self.massimo = massimo
+        self._voci: "OrderedDict[Any, tuple[Any, int]]" = OrderedDict()
+        self._byte = 0
+        self._lock = threading.Lock()
+
+    def prendi(self, chiave: Any) -> Any:
+        with self._lock:
+            v = self._voci.get(chiave)
+            if v is None:
+                return None
+            self._voci.move_to_end(chiave)
+            return v[0]
+
+    def metti(self, chiave: Any, valore: Any, byte: int) -> None:
+        # una voce enorme (un export a piena risoluzione) caccerebbe tutte le altre
+        if byte > self.massimo // 2:
+            return
+        with self._lock:
+            vecchia = self._voci.pop(chiave, None)
+            if vecchia is not None:
+                self._byte -= vecchia[1]
+            self._voci[chiave] = (valore, byte)
+            self._byte += byte
+            while self._byte > self.massimo:
+                _, (_, tolti) = self._voci.popitem(last=False)
+                self._byte -= tolti
+
+    def svuota(self) -> None:
+        with self._lock:
+            self._voci.clear()
+            self._byte = 0
+
+
+_FILE = _Memoria(512 * MB)        # immagini aperte dal disco
+_CONTENUTI = _Memoria(256 * MB)   # contenuto di un livello alla scala giusta, prima di posarlo
+_TESSERE = _Memoria(384 * MB)     # livelli finiti, maschera e stili compresi
+_PREFISSI = _Memoria(256 * MB)    # composito sotto il livello che si sta modificando
+
+
+def svuota_memoria() -> None:
+    for m in (_FILE, _CONTENUTI, _TESSERE, _PREFISSI):
+        m.svuota()
+    _ULTIME.clear()
+
+
+_FASCIA = 64
+_OPERAI = max(1, min(6, (os.cpu_count() or 2) // 2))
+_pool: ThreadPoolExecutor | None = None
+_pool_lock = threading.Lock()
+
+
+def _a_fasce(fn: Callable[[slice], None], h: int, w: int) -> None:
+    """``fn(righe)`` su fasce di righe, in parallelo se l'area lo merita.
+
+    ``fn`` non deve chiamare a sua volta ``_a_fasce``: gli operai sono pochi e si
+    aspetterebbero fra loro.
+    """
+    global _pool
+    fasce = [slice(y, min(y + _FASCIA, h)) for y in range(0, h, _FASCIA)]
+    if h * w < 150_000 or _OPERAI == 1 or len(fasce) == 1:
+        for f in fasce:
+            fn(f)
+        return
+    with _pool_lock:
+        if _pool is None:
+            _pool = ThreadPoolExecutor(_OPERAI, thread_name_prefix="pedit-render")
+    for _ in _pool.map(fn, fasce):
+        pass
+
 
 # --------------------------------------------------------------------------
 # asset su disco (con cache)
 # --------------------------------------------------------------------------
-
-_CACHE: "OrderedDict[tuple, Image.Image]" = OrderedDict()
-_CACHE_LOCK = threading.Lock()
-_CACHE_MAX = 24
 
 
 def resolve(path: str, base_dir: str | None) -> Path:
@@ -47,25 +138,24 @@ def resolve(path: str, base_dir: str | None) -> Path:
     return p
 
 
+def _chiave_file(p: Path) -> tuple:
+    st = p.stat()
+    return (str(p), st.st_mtime_ns, st.st_size)
+
+
 def load_image(path: str | Path) -> Image.Image:
     """Immagine RGBA, con la rotazione EXIF applicata. Tenuta in cache per mtime."""
     p = Path(path)
     try:
-        st = p.stat()
+        key = _chiave_file(p)
     except OSError as exc:
         raise FileNotFoundError(f"image not found: {p}") from exc
-    key = (str(p), st.st_mtime_ns, st.st_size)
-    with _CACHE_LOCK:
-        if key in _CACHE:
-            _CACHE.move_to_end(key)
-            return _CACHE[key]
-    with Image.open(p) as im:
-        im = ImageOps.exif_transpose(im)
-        img = im.convert("RGBA")
-    with _CACHE_LOCK:
-        _CACHE[key] = img
-        while len(_CACHE) > _CACHE_MAX:
-            _CACHE.popitem(last=False)
+    img = _FILE.prendi(key)
+    if img is None:
+        with Image.open(p) as im:
+            im = ImageOps.exif_transpose(im)
+            img = im.convert("RGBA")
+        _FILE.metti(key, img, img.width * img.height * 4)
     return img
 
 
@@ -194,8 +284,14 @@ def _text_image(layer: Layer, k: float) -> tuple[Image.Image, tuple[float, float
 
 def text_size(layer: Layer) -> tuple[float, float]:
     """Ingombro del testo in pixel del documento (alla scala del livello)."""
-    _, (w, h) = _text_image(layer, 1.0)
-    return w, h
+    return _misura_testo(layer.text or "", json.dumps(to_dict(layer.style), sort_keys=True))
+
+
+@lru_cache(maxsize=512)
+def _misura_testo(testo: str, stile: str) -> tuple[float, float]:
+    # lo stile come JSON: un dataclass modificabile non puo' fare da chiave
+    ly = Layer(id="", type="text", text=testo, style=TextStyle(**json.loads(stile)))
+    return _text_image(ly, 1.0)[1]
 
 
 def _shape_image(layer: Layer, k: float) -> tuple[Image.Image, tuple[float, float]]:
@@ -298,35 +394,87 @@ def _fill_image(layer: Layer, W: int, H: int) -> Image.Image:
     return fx.to_pil(arr.astype(np.float32))
 
 
-def _stroke_alpha(st, W: int, H: int, s: float) -> np.ndarray:
-    """Copertura di una pennellata (0..1), durezza e opacita' comprese."""
-    m = Image.new("L", (W, H), 0)
-    d = ImageDraw.Draw(m)
+Riquadro = tuple[int, int, int, int]
+# un livello posato: pixel e angolo sulla tela. Non si modifica: puo' stare in cache
+Tessera = tuple[np.ndarray, int, int]
+
+
+def _taglia(x0: float, y0: float, x1: float, y1: float, W: int, H: int) -> Riquadro | None:
+    """Riquadro intero dentro la tela, o None se ne resta fuori."""
+    a, b = max(0, math.floor(x0)), max(0, math.floor(y0))
+    c, d = min(W, math.ceil(x1)), min(H, math.ceil(y1))
+    return (a, b, c, d) if c > a and d > b else None
+
+
+def _stroke_tile(st, W: int, H: int, s: float) -> Tessera | None:
+    """Copertura di una pennellata (0..1), durezza e opacita' comprese, sul suo riquadro."""
     size = max(1.0, st.size * s)
     pts = [(px * s, py * s) for px, py in st.points]
-    if len(pts) == 1:
-        x, y = pts[0]
-        d.ellipse([x - size / 2, y - size / 2, x + size / 2, y + size / 2], fill=255)
-    else:
-        d.line(pts, fill=255, width=max(1, int(round(size))), joint="curve")
-        for x, y in (pts[0], pts[-1]):
-            d.ellipse([x - size / 2, y - size / 2, x + size / 2, y + size / 2], fill=255)
     soft = (1 - st.hardness) * size / 2
+    # la sfocatura di Pillow arriva a circa 3 raggi
+    pad = size / 2 + 2 + (3 * soft + 4 if soft > 0.3 else 0)
+    r = _taglia(min(p[0] for p in pts) - pad, min(p[1] for p in pts) - pad,
+                max(p[0] for p in pts) + pad, max(p[1] for p in pts) + pad, W, H)
+    if r is None:
+        return None
+    x0, y0, x1, y1 = r
+    m = Image.new("L", (x1 - x0, y1 - y0), 0)
+    d = ImageDraw.Draw(m)
+    pts = [(x - x0, y - y0) for x, y in pts]
+    if len(pts) > 1:
+        d.line(pts, fill=255, width=max(1, int(round(size))), joint="curve")
+    for x, y in {pts[0], pts[-1]}:
+        d.ellipse([x - size / 2, y - size / 2, x + size / 2, y + size / 2], fill=255)
     if soft > 0.3:
         m = m.filter(ImageFilter.GaussianBlur(soft))
-    return np.asarray(m, np.float32) / 255 * st.opacity
+    return np.asarray(m, np.float32) / 255 * st.opacity, x0, y0
 
 
-def _sposta(arr: np.ndarray, dx: int, dy: int) -> np.ndarray:
-    """``out[y, x] = arr[y + dy, x + dx]``; fuori dalla tela e' trasparente."""
-    H, W = arr.shape[:2]
-    out = np.zeros_like(arr)
-    xs0, xs1 = max(0, dx), min(W, W + dx)
-    ys0, ys1 = max(0, dy), min(H, H + dy)
-    if xs1 <= xs0 or ys1 <= ys0:
-        return out
-    out[ys0 - dy:ys1 - dy, xs0 - dx:xs1 - dx] = arr[ys0:ys1, xs0:xs1]
+def _stroke_alpha(st, W: int, H: int, s: float) -> np.ndarray:
+    """La pennellata su tutta la tela."""
+    out = np.zeros((H, W), np.float32)
+    t = _stroke_tile(st, W, H, s)
+    if t is not None:
+        a, x, y = t
+        out[y:y + a.shape[0], x:x + a.shape[1]] = a
     return out
+
+
+def _finestra(arr: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
+    """Copia di ``arr[y:y+h, x:x+w]``; fuori dalla tela e' trasparente."""
+    H, W = arr.shape[:2]
+    out = np.zeros((h, w, arr.shape[2]), arr.dtype)
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+    if x1 > x0 and y1 > y0:
+        out[y0 - y:y1 - y, x0 - x:x1 - x] = arr[y0:y1, x0:x1]
+    return out
+
+
+def _stringi(t: Tessera) -> Tessera | None:
+    """Toglie i bordi trasparenti di una tessera; None se non resta niente."""
+    arr, x, y = t
+    pieni = arr[..., 3] > 0
+    righe = np.flatnonzero(pieni.any(axis=1))
+    if not len(righe):
+        return None
+    colonne = np.flatnonzero(pieni.any(axis=0))
+    y0, y1, x0, x1 = int(righe[0]), int(righe[-1]) + 1, int(colonne[0]), int(colonne[-1]) + 1
+    return arr[y0:y1, x0:x1], x + x0, y + y0
+
+
+def _allarga(t: Tessera, pad: int | None, W: int, H: int) -> Tessera:
+    """Tessera con ``pad`` pixel trasparenti in piu' per lato, dentro la tela (None = tutta la tela)."""
+    arr, x, y = t
+    h, w = arr.shape[:2]
+    if pad is None:
+        x0, y0, x1, y1 = 0, 0, W, H
+    else:
+        x0, y0, x1, y1 = max(0, x - pad), max(0, y - pad), min(W, x + w + pad), min(H, y + h + pad)
+    if (x0, y0, x1, y1) == (x, y, x + w, y + h):
+        return t
+    out = np.zeros((y1 - y0, x1 - x0, 4), np.float32)
+    out[y - y0:y - y0 + h, x - x0:x - x0 + w] = arr
+    return out, x0, y0
 
 
 def _sfoca(arr: np.ndarray, r: float) -> np.ndarray:
@@ -337,45 +485,78 @@ def _sfoca(arr: np.ndarray, r: float) -> np.ndarray:
     return np.asarray(im.filter(ImageFilter.GaussianBlur(r)), np.float32) / 255
 
 
-def _clone_top(st, sotto: np.ndarray, a: np.ndarray, s: float) -> np.ndarray:
+def _clone_top(st, sotto: np.ndarray, t: Tessera, s: float) -> np.ndarray:
     """I pixel del timbro: ``sotto`` spostato di ``clone``; con heal, rifusi sulla luce d'arrivo."""
+    a, x0, y0 = t
+    h, w = a.shape
+    H, W = sotto.shape[:2]
     dx, dy = (int(round(v * s)) for v in st.clone)
-    src = _sposta(sotto, dx, dy)
+    r = max(1.0, st.size * s / 3) if st.heal else 0.0
+    # con heal serve un po' di contorno, perche' la sfocatura veda i vicini veri
+    pad = math.ceil(3 * r) + 4 if st.heal else 0
+    ex0, ey0, ex1, ey1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x0 + w + pad), min(H, y0 + h + pad)
+    src = _finestra(sotto, ex0 + dx, ey0 + dy, ex1 - ex0, ey1 - ey0)
     if st.heal:
         # bassa frequenza dalla zona di arrivo, dettaglio dalla sorgente
-        r = max(1.0, st.size * s / 3)
-        rgb = np.clip(src[..., :3] + _sfoca(sotto[..., :3], r) - _sfoca(src[..., :3], r), 0, 1)
-        src = np.concatenate([rgb, src[..., 3:4]], axis=-1)
-    top = src.copy()
-    top[..., 3] = a * src[..., 3]
+        qui = sotto[ey0:ey1, ex0:ex1, :3]
+        src[..., :3] = np.clip(src[..., :3] + _sfoca(qui, r) - _sfoca(src[..., :3], r), 0, 1)
+    top = src[y0 - ey0:y0 - ey0 + h, x0 - ex0:x0 - ex0 + w]
+    top[..., 3] *= a
     return top
 
 
-def _paint_image(layer: Layer, W: int, H: int, s: float, sotto: np.ndarray | None = None) -> Image.Image:
+def _quant(arr: np.ndarray) -> np.ndarray:
+    """Passa dagli 8 bit, come un'immagine: i livelli hanno tutti la stessa precisione."""
+    out = np.empty_like(arr)
+
+    def fascia(r: slice) -> None:
+        np.divide((np.clip(arr[r], 0, 1) * 255.0 + 0.5).astype(np.uint8), 255.0, out=out[r], dtype=np.float32)
+    _a_fasce(fascia, *arr.shape[:2])
+    return out
+
+
+def _paint_tile(layer: Layer, W: int, H: int, s: float, sotto: np.ndarray | None = None) -> Tessera | None:
     """Pennellate in ordine; ``erase`` toglie alpha a cio' che e' gia' dipinto.
 
     Una pennellata ``clone`` copia da ``sotto`` (il composito sotto il livello);
     senza ``sotto`` non disegna niente.
     """
-    canvas = np.zeros((H, W, 4), np.float32)
-    for st in layer.strokes:
-        if not st.points:
+    strokes = [st for st in layer.strokes if st.points]
+    canvas = None
+    fatte = 0
+    chiave = None
+    if strokes and not has_clone(layer):
+        # chi dipinge aggiunge una pennellata per volta: si riparte da quelle di prima
+        impronte = [json.dumps(to_dict(st), sort_keys=True) for st in strokes]
+        chiave = ("paint", W, H, s, tuple(impronte))
+        pronta = _CONTENUTI.prendi(("paint", W, H, s, tuple(impronte[:-1]))) if len(strokes) > 1 else None
+        if pronta is not None:
+            canvas, fatte = pronta.copy(), len(strokes) - 1
+    if canvas is None:
+        canvas = np.zeros((H, W, 4), np.float32)
+    for st in strokes[fatte:]:
+        t = _stroke_tile(st, W, H, s)
+        if t is None:
             continue
-        a = _stroke_alpha(st, W, H, s)
+        a, x, y = t
+        zona = canvas[y:y + a.shape[0], x:x + a.shape[1]]
         if st.erase:
-            canvas[..., 3] *= 1 - a
+            zona[..., 3] *= 1 - a
             continue
         if st.clone:
             if sotto is None:
                 continue
-            top = _clone_top(st, sotto, a, s)
+            top = _clone_top(st, sotto, t, s)
         else:
             col = np.array(fx.parse_color(st.color), np.float32) / 255
-            top = np.empty_like(canvas)
+            top = np.empty_like(zona)
             top[..., :3] = col[:3]
             top[..., 3] = a * col[3]
-        canvas = fx._over(top, canvas)
-    return fx.to_pil(canvas)
+        zona[:] = fx._over(top, zona)
+    if chiave is not None:
+        _CONTENUTI.metti(chiave, canvas, canvas.nbytes)
+    t = _stringi((canvas, 0, 0))
+    return None if t is None else (_quant(t[0]), t[1], t[2])
 
 
 def has_clone(layer: Layer) -> bool:
@@ -387,9 +568,9 @@ def has_clone(layer: Layer) -> bool:
 # --------------------------------------------------------------------------
 
 
-def _trasforma(img: Image.Image, layer: Layer, native: tuple[float, float], s: float,
-               W: int, H: int, mode: str = "RGBA") -> Image.Image:
-    """Ribalta, ruota e posa ``img`` (gia' scalato) su una tela grande quanto il documento."""
+def _trasforma(img: Image.Image, layer: Layer, native: tuple[float, float],
+               s: float) -> tuple[Image.Image, int, int]:
+    """Ribalta e ruota ``img`` (gia' scalato); restituisce anche dove cade il suo angolo sulla tela."""
     if layer.flip_h:
         img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     if layer.flip_v:
@@ -400,9 +581,7 @@ def _trasforma(img: Image.Image, layer: Layer, native: tuple[float, float], s: f
         img = img.rotate(-layer.rotation, resample=resample, expand=True)
     cx = (layer.x + native[0] * layer.scale / 2) * s
     cy = (layer.y + native[1] * layer.scale / 2) * s
-    canvas = Image.new(mode, (W, H), 0)
-    canvas.paste(img, (int(round(cx - img.width / 2)), int(round(cy - img.height / 2))))
-    return canvas
+    return img, int(round(cx - img.width / 2)), int(round(cy - img.height / 2))
 
 
 def _mask_array(layer: Layer, project: Project, base_dir: str | None, s: float, W: int, H: int,
@@ -431,21 +610,27 @@ def _mask_array(layer: Layer, project: Project, base_dir: str | None, s: float, 
             mim = mim.crop((cx, cy, cx + cw, cy + ch))
         if native is not None and content_px is not None and layer.type in PLACED_TYPES:
             mim = mim.resize(content_px, Image.Resampling.BILINEAR)
-            im = _trasforma(mim, layer, native, s, W, H, mode="L")
+            mim, mx, my = _trasforma(mim, layer, native, s)
+            im = Image.new("L", (W, H), 0)
+            im.paste(mim, (mx, my))
         else:
             im = mim.resize((W, H), Image.Resampling.BILINEAR)
     else:
         return None
     if m.strokes:
-        arr = np.asarray(im, np.float32) / 255
+        arr = np.asarray(im, np.float32) / 255   # la divisione ne fa gia' una copia
         for st in m.strokes:
             if not st.points:
                 continue
-            a = _stroke_alpha(st, W, H, s)
+            t = _stroke_tile(st, W, H, s)
+            if t is None:
+                continue
+            a, tx, ty = t
             r, g, b, _ = fx.parse_color(st.color)
             # erase su una maschera = torna visibile, come il bianco
             v = 1.0 if st.erase else (r + g + b) / 765
-            arr = arr * (1 - a) + v * a
+            zona = arr[ty:ty + a.shape[0], tx:tx + a.shape[1]]
+            zona[:] = zona * (1 - a) + v * a
         im = Image.fromarray((np.clip(arr, 0, 1) * 255 + 0.5).astype(np.uint8), "L")
     if m.feather > 0:
         im = im.filter(ImageFilter.GaussianBlur(m.feather * s))
@@ -550,17 +735,45 @@ def _dissolvi(alpha: np.ndarray) -> np.ndarray:
     return (soglia < alpha).astype(np.float32)
 
 
-def blend(bottom: np.ndarray, top: np.ndarray, mode: str = "normal", opacity: float = 1.0) -> np.ndarray:
-    ab = bottom[..., 3:4]
-    as_ = top[..., 3:4] * opacity
+def _fondi_fascia(b: np.ndarray, t: np.ndarray, mode: str, opacity: float) -> None:
+    ab = b[..., 3:4]
+    as_ = t[..., 3:4] * opacity
     if mode == "dissolve":
         as_ = _dissolvi(as_)
-    cb, cs = bottom[..., :3], np.clip(top[..., :3], 0, 1)
-    mixed = (1 - ab) * cs + ab * np.clip(_blend_fn(mode, cb, cs), 0, 1)
+    cb, cs = b[..., :3], np.clip(t[..., :3], 0, 1)
+    if mode in ("normal", "dissolve"):
+        mixed = cs
+    else:
+        mixed = (1 - ab) * cs + ab * np.clip(_blend_fn(mode, cb, cs), 0, 1)
+    if ab.min() >= 1:
+        # sotto e' tutto opaco (il caso di quasi ogni foto): niente divisione
+        b[..., :3] = as_ * mixed + (1 - as_) * cb
+        return
     ao = as_ + ab * (1 - as_)
     co = as_ * mixed + ab * (1 - as_) * cb
-    rgb = np.where(ao > 1e-6, co / np.maximum(ao, 1e-6), 0)
-    return np.concatenate([rgb, ao], axis=-1).astype(np.float32)
+    b[..., :3] = np.where(ao > 1e-6, co / np.maximum(ao, 1e-6), 0)
+    b[..., 3:4] = ao
+
+
+def _fondi(out: np.ndarray, t: Tessera | None, mode: str = "normal", opacity: float = 1.0) -> None:
+    """Fonde una tessera su ``out``, sul posto e solo nel suo riquadro."""
+    if t is None:
+        return
+    if mode == "dissolve":
+        # la grana e' una sola per tutta la tela: non deve seguire il livello
+        arr = _allarga(t, None, out.shape[1], out.shape[0])[0]
+        _fondi_fascia(out, arr, mode, opacity)
+        return
+    arr, x, y = t
+    h, w = arr.shape[:2]
+    zona = out[y:y + h, x:x + w]
+    _a_fasce(lambda r: _fondi_fascia(zona[r], arr[r], mode, opacity), h, w)
+
+
+def blend(bottom: np.ndarray, top: np.ndarray, mode: str = "normal", opacity: float = 1.0) -> np.ndarray:
+    out = np.array(bottom, np.float32)
+    _fondi(out, (top, 0, 0), mode, opacity)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -568,56 +781,153 @@ def blend(bottom: np.ndarray, top: np.ndarray, mode: str = "normal", opacity: fl
 # --------------------------------------------------------------------------
 
 
-def _applica_effetti(arr: np.ndarray, layer: Layer, kind: str, s: float) -> np.ndarray:
+def _margine(tipo: str, params: dict, s: float) -> int | None:
+    """Quanti pixel oltre la sagoma puo' toccare un effetto. None = dipende da tutta la tela."""
+    sp = fx.spec(tipo)
+    if sp.get("puntuale") or tipo == "auto_contrast":   # auto_contrast misura solo la parte opaca
+        return 0
+    if tipo not in ("blur", "sharpen", "drop_shadow", "outer_glow", "stroke"):
+        return None
+    p = {**{k: v.get("default") for k, v in sp["params"].items()}, **params}
+    if tipo == "stroke":
+        return math.ceil(p["width"] * s) + 2
+    r = p["blur"] if tipo == "drop_shadow" else p["radius"]
+    out = math.ceil(3 * max(0.3, r * s)) + 4
+    if tipo == "drop_shadow":
+        out += math.ceil(max(abs(p["dx"]), abs(p["dy"])) * s) + 1
+    return out
+
+
+def _applica_effetti(t: Tessera, layer: Layer, kind: str, s: float, W: int, H: int) -> Tessera:
     for e in layer.effects:
-        if not e.enabled:
+        if not e.enabled or fx.spec(e.type)["kind"] != kind:
             continue
-        sp = fx.spec(e.type)
-        if sp["kind"] != kind:
-            continue
-        arr = fx.apply(arr, e.type, e.params, scale=s)
-    return arr
+        arr, x, y = _allarga(t, _margine(e.type, e.params, s), W, H)
+        t = (_effetto(arr, e, s), x, y)
+    return t
+
+
+def _effetto(arr: np.ndarray, e, s: float) -> np.ndarray:
+    """Un effetto su un array: a fasce se guarda un pixel per volta."""
+    if not fx.spec(e.type).get("puntuale"):
+        return fx.apply(arr, e.type, e.params, scale=s)
+    out = np.empty_like(arr)
+
+    def fascia(r: slice) -> None:
+        out[r] = fx.apply(arr[r], e.type, e.params, scale=s)
+    _a_fasce(fascia, *arr.shape[:2])
+    return out
+
+
+# cio' che non cambia i pixel della tessera: nomi, e quello che conta solo quando si fonde
+_FUORI_IMPRONTA = ("id", "name", "visible", "locked", "opacity", "blend", "clip", "collapsed")
+
+
+def _file_usati(layer: Layer, project: Project, base_dir: str | None) -> list:
+    out = []
+    for ly in project.walk([layer]):
+        for aid in (ly.asset, ly.mask.asset if ly.mask else None):
+            if not aid:
+                continue
+            try:
+                a = project.asset(aid)
+                out.append([*_chiave_file(resolve(a.path, base_dir)), a.width, a.height])
+            except (KeyError, OSError):
+                out.append(None)   # manca: l'errore lo da' chi prova a leggerlo
+    return out
+
+
+def impronta(layer: Layer, project: Project, base_dir: str | None = None, tutto: bool = True) -> str:
+    """Impronta di un livello: uguale impronta, uguali pixel. ``tutto=False``: solo il suo contenuto."""
+    d = to_dict(layer)
+    if not tutto:
+        d = {k: v for k, v in d.items() if k not in _FUORI_IMPRONTA}
+    return json.dumps([d, _file_usati(layer, project, base_dir)], sort_keys=True)
+
+
+def _contenuto(layer: Layer, project: Project, base_dir: str | None,
+               k: float) -> tuple[Image.Image, tuple[float, float]]:
+    """Contenuto alla scala giusta: spostare o ruotare un livello non lo rifa'."""
+    chi = {"image": layer.crop, "text": [layer.text, to_dict(layer.style)], "shape": to_dict(layer.shape),
+           "pixel": to_dict(layer.pixels)}[layer.type]
+    if layer.type == "image":
+        a = project.asset(layer.asset)
+        try:
+            chi = [chi, *_chiave_file(resolve(a.path, base_dir))]
+        except OSError as exc:
+            raise FileNotFoundError(f"image not found: {resolve(a.path, base_dir)}") from exc
+    chiave = (layer.type, k, json.dumps(chi, sort_keys=True))
+    out = _CONTENUTI.prendi(chiave)
+    if out is None:
+        if layer.type == "image":
+            out = _image_content(layer, project, base_dir, k)
+        else:
+            out = {"text": _text_image, "shape": _shape_image, "pixel": _pixel_image}[layer.type](layer, k)
+        _CONTENUTI.metti(chiave, out, out[0].width * out[0].height * 4)
+    return out
+
+
+def _tessera(layer: Layer, project: Project, base_dir: str | None, s: float,
+             W: int, H: int, sotto: np.ndarray | None = None) -> Tessera | None:
+    """Il livello da solo, maschera e stili inclusi, sul rettangolo che occupa (None = non si vede).
+
+    ``sotto`` e' il composito sotto il livello: serve al timbro clone.
+    """
+    if any(has_clone(x) for x in project.walk([layer])):
+        return _fai_tessera(layer, project, base_dir, s, W, H, sotto)   # dipende da cio' che ha sotto
+    chiave = (W, H, s, impronta(layer, project, base_dir, tutto=False))
+    t = _TESSERE.prendi(chiave)
+    if t is None:
+        t = _fai_tessera(layer, project, base_dir, s, W, H, sotto) or ()
+        # () = livello vuoto, da non confondere con "non c'e' in cache"
+        if t and t[0].base is not None:
+            t = (t[0].copy(), t[1], t[2])    # un ritaglio terrebbe in vita l'array intero
+        _TESSERE.metti(chiave, t, t[0].nbytes if t else 64)
+    return t or None
+
+
+def _fai_tessera(layer: Layer, project: Project, base_dir: str | None, s: float,
+                 W: int, H: int, sotto: np.ndarray | None) -> Tessera | None:
+    native = None
+    px = None
+    t: Tessera | None
+    if layer.type in PLACED_TYPES:
+        img, native = _contenuto(layer, project, base_dir, layer.scale * s)
+        px = img.size
+        img, x, y = _trasforma(img, layer, native, s)
+        r = _taglia(x, y, x + img.width, y + img.height, W, H)
+        t = None if r is None else (fx.to_np(img.crop((r[0] - x, r[1] - y, r[2] - x, r[3] - y))), r[0], r[1])
+    elif layer.type == "fill":
+        t = (fx.to_np(_fill_image(layer, W, H)), 0, 0)
+    elif layer.type == "paint":
+        t = _paint_tile(layer, W, H, s, sotto)
+    elif layer.type == "group":
+        # gruppo isolato: i figli su trasparente, poi il gruppo come un livello solo
+        t = _stringi((_componi(layer.children, project, base_dir, s, np.zeros((H, W, 4), np.float32)), 0, 0))
+        t = None if t is None else (_quant(t[0]), t[1], t[2])
+    else:
+        raise ValueError(f"cannot draw a {layer.type} layer on its own")
+    if t is None:
+        return None
+    t = _applica_effetti(t, layer, "filter", s, W, H)
+    m = _mask_array(layer, project, base_dir, s, W, H, native, px)
+    if m is not None:
+        arr, x, y = t
+        arr = arr.copy()
+        arr[..., 3] *= m[y:y + arr.shape[0], x:x + arr.shape[1]]
+        t = (arr, x, y)
+    return _stringi(_applica_effetti(t, layer, "style", s, W, H))
 
 
 def layer_canvas(layer: Layer, project: Project, base_dir: str | None, s: float,
                  W: int, H: int, sotto: np.ndarray | None = None) -> np.ndarray:
-    """Il livello da solo, posato su una tela trasparente del documento, maschera e stili inclusi.
-
-    ``sotto`` e' il composito sotto il livello: serve al timbro clone.
-    """
-    native = None
-    px = None
-    if layer.type == "image":
-        img, native = _image_content(layer, project, base_dir, layer.scale * s)
-        px = img.size
-        canvas = _trasforma(img, layer, native, s, W, H)
-    elif layer.type == "text":
-        img, native = _text_image(layer, layer.scale * s)
-        px = img.size
-        canvas = _trasforma(img, layer, native, s, W, H)
-    elif layer.type == "shape":
-        img, native = _shape_image(layer, layer.scale * s)
-        px = img.size
-        canvas = _trasforma(img, layer, native, s, W, H)
-    elif layer.type == "pixel":
-        img, native = _pixel_image(layer, layer.scale * s)
-        px = img.size
-        canvas = _trasforma(img, layer, native, s, W, H)
-    elif layer.type == "fill":
-        canvas = _fill_image(layer, W, H)
-    elif layer.type == "paint":
-        canvas = _paint_image(layer, W, H, s, sotto)
-    elif layer.type == "group":
-        # gruppo isolato: i figli su trasparente, poi il gruppo come un livello solo
-        canvas = fx.to_pil(_componi(layer.children, project, base_dir, s, np.zeros((H, W, 4), np.float32)))
-    else:
-        raise ValueError(f"cannot draw a {layer.type} layer on its own")
-    arr = fx.to_np(canvas)
-    arr = _applica_effetti(arr, layer, "filter", s)
-    m = _mask_array(layer, project, base_dir, s, W, H, native, px)
-    if m is not None:
-        arr[..., 3] *= m
-    return _applica_effetti(arr, layer, "style", s)
+    """Il livello da solo, posato su una tela trasparente del documento, maschera e stili inclusi."""
+    out = np.zeros((H, W, 4), np.float32)
+    t = _tessera(layer, project, base_dir, s, W, H, sotto)
+    if t is not None:
+        arr, x, y = t
+        out[y:y + arr.shape[0], x:x + arr.shape[1]] = arr
+    return out
 
 
 def _sfondo(project: Project, W: int, H: int, transparent: bool) -> np.ndarray:
@@ -628,36 +938,59 @@ def _sfondo(project: Project, W: int, H: int, transparent: bool) -> np.ndarray:
 
 
 def _regola(out: np.ndarray, layer: Layer, project: Project, base_dir: str | None, s: float,
-            W: int, H: int) -> np.ndarray:
-    """Un livello di regolazione su ``out``: filtri, poi rimescolato con maschera e opacita'."""
-    adj = out.copy()
-    for e in layer.effects:
-        if e.enabled:
-            adj = fx.apply(adj, e.type, e.params, scale=s)
+            W: int, H: int) -> None:
+    """Un livello di regolazione su ``out``, sul posto: filtri, poi rimescolato con maschera e opacita'."""
+    effetti = [e for e in layer.effects if e.enabled]
     m = _mask_array(layer, project, base_dir, s, W, H, None, None)
-    k = layer.opacity * (m[..., None] if m is not None else 1.0)
-    adj[..., 3] = out[..., 3]
-    if layer.blend == "normal":
-        return out * (1 - k) + adj * k
-    top = adj.copy()
-    top[..., 3] = (k if np.ndim(k) == 0 else k[..., 0]) * out[..., 3]
-    return blend(out, top, layer.blend, 1.0)
+    # i filtri che guardano i vicini (o tutta la tela) vogliono l'immagine intera
+    intera = None
+    if not all(fx.spec(e.type).get("puntuale") for e in effetti):
+        intera = out.copy()
+        for e in effetti:
+            intera = _effetto(intera, e, s)
+
+    def fascia(r: slice) -> None:
+        zona = out[r]
+        if intera is not None:
+            adj = intera[r]
+        else:
+            adj = zona
+            for e in effetti:
+                adj = fx.apply(adj, e.type, e.params, scale=s)
+        k = layer.opacity * (m[r][..., None] if m is not None else 1.0)
+        if layer.blend in ("normal", "dissolve"):
+            zona[..., :3] = zona[..., :3] * (1 - k) + adj[..., :3] * k
+            return
+        top = np.empty_like(zona)
+        top[..., :3] = adj[..., :3]
+        top[..., 3:4] = k * zona[..., 3:4]
+        _fondi_fascia(zona, top, layer.blend, 1.0)
+
+    if layer.blend == "dissolve":
+        top = out.copy() if intera is None else intera
+        if intera is None:
+            for e in effetti:
+                top = _effetto(top, e, s)
+        top[..., 3] = layer.opacity * (m if m is not None else 1.0) * out[..., 3]
+        _fondi(out, (top, 0, 0), "dissolve")
+        return
+    _a_fasce(fascia, H, W)
 
 
 def _passante(out: np.ndarray, layer: Layer, project: Project, base_dir: str | None, s: float,
               W: int, H: int) -> np.ndarray:
     """Gruppo pass-through: i figli lavorano su ``out``; maschera e opacita' dosano il risultato."""
-    dopo = _componi(layer.children, project, base_dir, s, out)
     m = _mask_array(layer, project, base_dir, s, W, H, None, None)
+    if m is None and layer.opacity >= 1:
+        return _componi(layer.children, project, base_dir, s, out)
+    dopo = _componi(layer.children, project, base_dir, s, out.copy())
     k = layer.opacity * (m[..., None] if m is not None else 1.0)
-    if np.ndim(k) == 0 and k >= 1:
-        return dopo
     return out * (1 - k) + dopo * k
 
 
 def _componi(layers: list[Layer], project: Project, base_dir: str | None, s: float,
              out: np.ndarray) -> np.ndarray:
-    """Compone una lista di livelli (dal basso) sopra ``out``.
+    """Compone una lista di livelli (dal basso) sopra ``out``, che puo' venire modificato: conta il risultato.
 
     Una maschera di ritaglio e' una serie: la base e i livelli ``clip`` subito
     sopra si compongono fra loro dentro l'alpha della base, e la serie si fonde
@@ -677,7 +1010,7 @@ def _componi(layers: list[Layer], project: Project, base_dir: str | None, s: flo
             continue
         if base.type == "adjustment":
             # a una regolazione non si aggancia niente: i clip sopra contano come livelli normali
-            out = _regola(out, base, project, base_dir, s, W, H)
+            _regola(out, base, project, base_dir, s, W, H)
             if agganciati:
                 out = _componi([_sciolto(x) for x in agganciati], project, base_dir, s, out)
             i = j
@@ -686,28 +1019,87 @@ def _componi(layers: list[Layer], project: Project, base_dir: str | None, s: flo
             out = _passante(out, base, project, base_dir, s, W, H)
             i = j
             continue
-        top = layer_canvas(base, project, base_dir, s, W, H, sotto=out if has_clone(base) else None)
-        if agganciati:
-            alpha = top[..., 3:4].copy()
-            serie = top.copy()
-            serie[..., 3] = 1.0
-            for x in agganciati:
-                if x.type == "adjustment":
-                    serie = _regola(serie, x, project, base_dir, s, W, H)
-                    continue
-                c = layer_canvas(x, project, base_dir, s, W, H, sotto=serie if has_clone(x) else None)
-                serie = blend(serie, c, "normal" if x.blend == "pass_through" else x.blend, x.opacity)
-            serie[..., 3:4] = alpha
-            top = serie
-        out = blend(out, top, "normal" if base.blend == "pass_through" else base.blend, base.opacity)
+        t = _tessera(base, project, base_dir, s, W, H, sotto=out)
+        if agganciati and t is not None:
+            t = _serie(t, agganciati, project, base_dir, s, W, H)
+        _fondi(out, t, "normal" if base.blend == "pass_through" else base.blend, base.opacity)
         i = j
     return out
+
+
+def _serie(t: Tessera, agganciati: list[Layer], project: Project, base_dir: str | None, s: float,
+           W: int, H: int) -> Tessera:
+    """La base di un ritaglio con i suoi livelli ``clip`` dentro: colori loro, alpha della base."""
+    if any(x.type == "adjustment" or x.blend == "dissolve" or has_clone(x) for x in agganciati):
+        t = _allarga(t, None, W, H)   # questi ragionano su tutta la tela
+    base, x0, y0 = t
+    serie = base.copy()
+    serie[..., 3] = 1.0
+    h, w = serie.shape[:2]
+    for x in agganciati:
+        if x.type == "adjustment":
+            _regola(serie, x, project, base_dir, s, W, H)
+            continue
+        c = _tessera(x, project, base_dir, s, W, H, sotto=serie)
+        if c is None:
+            continue
+        arr, cx, cy = c
+        r = _taglia(cx - x0, cy - y0, cx - x0 + arr.shape[1], cy - y0 + arr.shape[0], w, h)
+        if r is None:
+            continue
+        ox, oy = cx - x0, cy - y0
+        _fondi(serie, (arr[r[1] - oy:r[3] - oy, r[0] - ox:r[2] - ox], r[0], r[1]),
+               "normal" if x.blend == "pass_through" else x.blend, x.opacity)
+    serie[..., 3] = base[..., 3]
+    return serie, x0, y0
 
 
 def _sciolto(layer: Layer) -> Layer:
     x = copy.copy(layer)
     x.clip = False
     return x
+
+
+# ultima fila di livelli renderizzata per ogni misura: dice dove si sta lavorando
+_ULTIME: "OrderedDict[tuple, list[str]]" = OrderedDict()
+_ULTIME_LOCK = threading.Lock()
+
+
+def _riparti(project: Project, base_dir: str | None, scale: float, layers: list[Layer],
+             out: np.ndarray, transparent: bool) -> np.ndarray:
+    """Come ``_componi``, ma chi modifica sempre lo stesso livello non ricalcola quelli sotto."""
+    H, W = out.shape[:2]
+    testa = (W, H, scale, transparent, project.background)
+    fila = [impronta(ly, project, base_dir) for ly in layers]
+    with _ULTIME_LOCK:
+        prima = _ULTIME.pop(testa, None)
+        _ULTIME[testa] = fila
+        while len(_ULTIME) > 8:
+            _ULTIME.popitem(last=False)
+
+    def valido(n: int) -> bool:
+        # non si taglia fra una base e i livelli agganciati a lei
+        return n == len(layers) or not layers[n].clip
+
+    # il punto piu' alto da cui si puo' ripartire
+    da = 0
+    for n in range(len(layers), 0, -1):
+        if valido(n):
+            pronto = _PREFISSI.prendi((testa, tuple(fila[:n])))
+            if pronto is not None:
+                out, da = pronto.copy(), n
+                break
+    # dove si sta lavorando: il primo livello diverso dall'ultima volta. Fin li' si tiene
+    taglio = 0
+    if prima is not None and prima != fila:
+        taglio = next((k for k, (a, b) in enumerate(zip(prima, fila)) if a != b), min(len(prima), len(fila)))
+        while taglio > 0 and not valido(taglio):
+            taglio -= 1
+    if taglio > da:
+        out = _componi(layers[da:taglio], project, base_dir, scale, out)
+        _PREFISSI.metti((testa, tuple(fila[:taglio])), out.copy(), out.nbytes)
+        da = taglio
+    return _componi(layers[da:], project, base_dir, scale, out)
 
 
 def composite(project: Project, base_dir: str | None = None, scale: float = 1.0,
@@ -718,8 +1110,33 @@ def composite(project: Project, base_dir: str | None = None, scale: float = 1.0,
     out = _sfondo(project, W, H, transparent)
     layers = project.layers if upto is None else project.layers[:upto]
     if skip:
-        layers = [ly for ly in layers if ly.id not in skip]
-    return _componi(layers, project, base_dir, scale, out)
+        return _componi(_senza(layers, skip), project, base_dir, scale, out)
+    if upto is not None:
+        return _componi(layers, project, base_dir, scale, out)
+    return _riparti(project, base_dir, scale, layers, out, transparent)
+
+
+def _senza(layers: list[Layer], skip: set[str]) -> list[Layer]:
+    """La lista senza i livelli ``skip``, anche dentro i gruppi. I clip di una base saltata cadono con lei."""
+    out: list[Layer] = []
+    caduta = False
+    for ly in layers:
+        if ly.clip and caduta:
+            continue
+        caduta = ly.id in skip
+        if caduta:
+            continue
+        if ly.children and any(x.id in skip for x in _discendenti(ly)):
+            ly = copy.copy(ly)
+            ly.children = _senza(ly.children, skip)
+        out.append(ly)
+    return out
+
+
+def _discendenti(ly: Layer):
+    for c in ly.children:
+        yield c
+        yield from _discendenti(c)
 
 
 def composite_below(project: Project, layer_id: str, base_dir: str | None = None, scale: float = 1.0,
@@ -748,9 +1165,18 @@ def composite_below(project: Project, layer_id: str, base_dir: str | None = None
     return out
 
 
+def a_pil(arr: np.ndarray) -> Image.Image:
+    out = np.empty(arr.shape, np.uint8)
+
+    def fascia(r: slice) -> None:
+        out[r] = np.clip(arr[r], 0, 1) * 255.0 + 0.5
+    _a_fasce(fascia, *arr.shape[:2])
+    return Image.fromarray(out, "RGBA")
+
+
 def render(project: Project, base_dir: str | None = None, scale: float = 1.0,
            transparent: bool = False, upto: int | None = None) -> Image.Image:
-    return fx.to_pil(composite(project, base_dir, scale, upto=upto, transparent=transparent))
+    return a_pil(composite(project, base_dir, scale, upto=upto, transparent=transparent))
 
 
 def render_width(project: Project, width: int, base_dir: str | None = None, **kw) -> Image.Image:
@@ -767,9 +1193,34 @@ def layer_image(project: Project, layer_id: str, base_dir: str | None = None,
     H = max(1, int(round(project.height * scale)))
     if layer.type == "adjustment":
         sotto = composite_below(project, layer.id, base_dir, scale)
-        return fx.to_pil(_regola(sotto, layer, project, base_dir, scale, W, H))
+        _regola(sotto, layer, project, base_dir, scale, W, H)
+        return a_pil(sotto)
     sotto = composite_below(project, layer.id, base_dir, scale) if has_clone(layer) else None
-    return fx.to_pil(layer_canvas(layer, project, base_dir, scale, W, H, sotto=sotto))
+    return a_pil(layer_canvas(layer, project, base_dir, scale, W, H, sotto=sotto))
+
+
+def insieme(project: Project, ids: list[str], base_dir: str | None = None,
+            scale: float = 1.0) -> tuple[Image.Image, Riquadro] | None:
+    """Alcuni livelli da soli, uno sopra l'altro, ritagliati: cio' che la UI trascina con il mouse.
+
+    Restituisce l'immagine e il suo riquadro sulla tela scalata; None se non si vede niente.
+    """
+    W = max(1, int(round(project.width * scale)))
+    H = max(1, int(round(project.height * scale)))
+    out = np.zeros((H, W, 4), np.float32)
+    voluti = {project.layer(i).id for i in ids}
+    dentro = {c.id for ly in project.walk() if ly.id in voluti for c in _discendenti(ly)}
+    for ly in project.walk():
+        if ly.id not in voluti or ly.id in dentro or ly.type == "adjustment":
+            continue
+        clone = any(has_clone(x) for x in project.walk([ly]))
+        sotto = composite_below(project, ly.id, base_dir, scale) if clone else None
+        _fondi(out, _tessera(ly, project, base_dir, scale, W, H, sotto), "normal", ly.opacity)
+    t = _stringi((out, 0, 0))
+    if t is None:
+        return None
+    arr, x, y = t
+    return a_pil(arr), (x, y, arr.shape[1], arr.shape[0])
 
 
 # --------------------------------------------------------------------------
