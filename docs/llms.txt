@@ -1,0 +1,19 @@
+# pedit
+
+> pedit is a free, open-source layered image editor and MCP server. An AI agent (Claude Code, Cursor, Codex, VS Code, any Model Context Protocol client) or a person with a mouse edits photos with the same operations: layers, masks, background removal, object removal, generative fill, text, pixel art.
+
+- Install the editor: `uv tool install "pedit-mcp[ai]"`, then `pedit ui` (opens http://127.0.0.1:8770)
+- MCP server (stdio): `claude mcp add pedit -- uvx pedit-mcp`
+- MCP server (live, on the document open in the browser): http://127.0.0.1:8770/mcp/
+- Agent workflow: project_create / project_open -> add_image / add_text / add_shape / add_fill -> analyze_image -> auto_enhance / add_adjustment / apply_look -> remove_background / set_mask / inpaint -> preview -> review_image -> export_image
+- 83 MCP tools, 27 blend modes, 33 filters and layer styles; non-destructive, every step undoes
+- Runs locally. Generative features use ComfyUI or the user's own key (OpenAI, Gemini, Stability AI, Replicate, OpenRouter)
+- Not supported yet: CMYK, 16-bit, PSD files
+- License: MIT. Author: Mattia Cibin (Metiu), https://metiu.xyz
+
+## Docs
+
+- [README](https://github.com/metiutek/editorimage-ai/blob/main/README.md): features, install, MCP setup, FAQ
+- [AGENTS.md](https://github.com/metiutek/editorimage-ai/blob/main/AGENTS.md): code map and rules for coding agents
+- [CHANGELOG](https://github.com/metiutek/editorimage-ai/blob/main/CHANGELOG.md)
+- [PyPI package](https://pypi.org/project/pedit-mcp/)

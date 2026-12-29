@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pedit — Free Open-Source AI Image Editor &amp; MCP Server</title>
+<meta name="description" content="Free, open-source AI image editor you drive with words. Layers, background removal and generative fill for Claude Code, Cursor and Codex. Runs locally.">
+<link rel="canonical" href="https://metiutek.github.io/editorimage-ai/">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<meta name="theme-color" content="#fff1dc">
+<meta name="author" content="Mattia Cibin (Metiu)">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="pedit">
+<meta property="og:title" content="pedit — say it, see it edited">
+<meta property="og:description" content="The free, open-source AI image editor you drive with words. Real layers, 83 MCP tools, runs on your computer.">
+<meta property="og:url" content="https://metiutek.github.io/editorimage-ai/">
+<meta property="og:image" content="https://metiutek.github.io/editorimage-ai/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="pedit: say it, see it edited. The open-source AI image editor for Claude Code, Cursor and Codex">
+<meta name="twitter:card" content="summary_large_image">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "pedit",
+      "alternateName": "pedit-mcp",
+      "applicationCategory": "MultimediaApplication",
+      "applicationSubCategory": "Image editor",
+      "operatingSystem": "Windows, macOS, Linux",
+      "description": "Free, open-source layered image editor and MCP server that an AI agent or a person can drive with the same operations.",
+      "url": "https://metiutek.github.io/editorimage-ai/",
+      "downloadUrl": "https://pypi.org/project/pedit-mcp/",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "Mattia Cibin (Metiu)", "url": "https://metiu.xyz/" },
+      "image": "https://metiutek.github.io/editorimage-ai/social-preview.png",
+      "screenshot": "https://metiutek.github.io/editorimage-ai/pedit-editor.webp",
+      "featureList": [
+        "83 image editing tools over the Model Context Protocol",
+        "Layers, groups, masks, clipping masks and 27 blend modes",
+        "33 non-destructive filters and layer styles",
+        "Local AI background removal and object removal",
+        "Generative fill, outpainting, image-to-image and text-to-image with ComfyUI or your own API key",
+        "Pixel art layers stored as text"
+      ],
+      "sameAs": ["https://github.com/metiutek/editorimage-ai", "https://pypi.org/project/pedit-mcp/"]
+    },
+    {
+      "@type": "VideoObject",
+      "name": "pedit: from a photo to a poster with one sentence",
+      "description": "A photo of a fox becomes a layered poster: the AI agent removes the background, adds a fill, a shape and a title behind the subject, reviews its own work, then a person moves a layer by hand and undoes it.",
+      "thumbnailUrl": "https://metiutek.github.io/editorimage-ai/promo-poster.webp",
+      "contentUrl": "https://metiutek.github.io/editorimage-ai/promo.mp4",
+      "uploadDate": "2026-12-29T00:00:00+01:00",
+      "duration": "PT27S"
+    }
+  ]
+}
+</script>
+
+<style>
+  @font-face { font-family: Anton; src: url(fonts/Anton-400.ttf); font-display: swap; }
+  :root { --ink: #14151c; --blue: #3d6bff; --blue-text: #1f46cc; --pink: #ff6b9a; --cream: #fff1dc; --yellow: #ffd23f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--cream); color: var(--ink); font: 18px/1.6 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .w { max-width: 1120px; margin: 0 auto; padding-left: 20px; padding-right: 20px; }
+  img, video { display: block; max-width: 100%; height: auto; }
+  a { color: inherit; text-underline-offset: 3px; }
+  a:focus-visible, summary:focus-visible, pre:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+  h1, h2 { font-family: Anton, Impact, sans-serif; font-weight: 400; text-transform: uppercase; line-height: 1.08; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(46px, 8.6vw, 112px); }
+  h2 { font-size: clamp(34px, 5vw, 60px); }
+  h3 { margin: 0 0 4px; font-size: 20px; line-height: 1.3; }
+  p { margin: 0; max-width: 62ch; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 18px 0; font-weight: 600; }
+  nav .brand { display: flex; gap: 10px; align-items: center; font-weight: 800; font-size: 22px; text-decoration: none; margin-right: auto; }
+  nav a { text-decoration: none; } nav a:hover { text-decoration: underline; }
+  .hero { padding-top: 36px; }
+  .hero h1 span { color: var(--blue); }
+  .hero .lead { font-size: clamp(18px, 2.2vw, 23px); line-height: 1.5; margin: 22px 0 28px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 40px; }
+  .btn { padding: 13px 22px; border-radius: 12px; font-weight: 700; text-decoration: none; border: 2px solid var(--ink); }
+  .btn.p { background: var(--ink); color: #fff; } .btn:hover { background: var(--yellow); color: var(--ink); }
+  .hero video { width: 100%; border-radius: 18px; }
+  section { padding-top: 84px; padding-bottom: 84px; }
+  .dark { background: var(--ink); color: #fff; } .dark p { color: #d5d7e2; }
+  .blue { background: var(--blue); color: #fff; }
+  .pair { display: grid; grid-template-columns: 1.5fr 1fr; gap: 28px; align-items: center; margin-top: 40px; }
+  .pair img { border-radius: 14px; } figure { margin: 0; } figcaption { font-weight: 600; margin-top: 10px; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 32px; margin: 36px 0 0; padding: 0; list-style: none; }
+  .steps li { border-top: 4px solid var(--pink); padding-top: 16px; }
+  .shot { margin-top: 44px; border-radius: 14px; width: 100%; }
+  dl { display: grid; grid-template-columns: minmax(150px, 250px) 1fr; gap: 0 28px; margin: 36px 0 0; }
+  dt, dd { padding: 16px 0; border-top: 2px solid var(--ink); margin: 0; } dt { font-weight: 800; }
+  .cmds { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr)); gap: 24px; margin-top: 36px; }
+  .cmds > div { min-width: 0; }
+  pre { margin: 8px 0 0; padding: 16px 18px; border-radius: 12px; background: var(--ink); color: #fff; overflow-x: auto; font: 15px/1.6 ui-monospace, "JetBrains Mono", Consolas, monospace; }
+  details { border-top: 2px solid var(--ink); padding: 18px 0; } summary { font-weight: 800; font-size: 20px; cursor: pointer; }
+  details p { margin-top: 10px; } .faq { margin-top: 32px; }
+  footer { padding: 36px 0 48px; font-size: 16px; } footer p { max-width: none; }
+  @media (max-width: 720px) { section { padding-top: 56px; padding-bottom: 56px; } .pair { grid-template-columns: 1fr; } dl { grid-template-columns: 1fr; } dd { border: 0; padding-top: 0; } }
+</style>
+</head>
+<body>
+<header class="w">
+  <nav aria-label="Main">
+    <a class="brand" href="./"><img src="logo.svg" alt="" width="34" height="34">pedit</a>
+    <a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/metiutek/editorimage-ai">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="w hero">
+    <h1>The image editor you <span>drive with words</span></h1>
+    <p class="lead">pedit is a free, open-source AI image editor. Say what you want and Claude Code, Cursor or Codex builds it on real layers, while you watch. Then grab the mouse and change anything.</p>
+    <div class="cta"><a class="btn p" href="#install">Install pedit</a><a class="btn" href="https://github.com/metiutek/editorimage-ai">View on GitHub</a></div>
+    <video controls muted loop playsinline autoplay preload="metadata" poster="promo-poster.webp" width="1280" height="720" aria-label="Demo: a photo of a fox becomes a layered poster from one sentence"><source src="promo.mp4" type="video/mp4"></video>
+  </div>
+
+  <section class="w">
+    <h2>Twenty minutes with the pen tool, or one sentence</h2>
+    <div class="pair">
+      <figure><img src="fox-photo.webp" alt="Original photo: a red fox yawning in front of logs" width="900" height="599" loading="lazy"><figcaption>The photo you have</figcaption></figure>
+      <figure><img src="fox-poster.webp" alt="Poster made with pedit: the fox cut out on a blue background with a pink circle and the title SAY IT behind its ears" width="720" height="900" loading="lazy"><figcaption>“Cut out the fox. Blue poster, pink circle, and a huge title behind it.”</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="dark"><div class="w">
+    <h2>It builds layers, not a flat picture</h2>
+    <ol class="steps">
+      <li><h3>Say what you want</h3><p>In the built-in assistant, or from the agent you already use.</p></li>
+      <li><h3>It builds real layers</h3><p>The cut-out is a mask, the title is text, the color is a fill. Every step undoes.</p></li>
+      <li><h3>It checks its own work</h3><p>The agent looks at the render and reviews it: cut-off text, blown highlights, soft images.</p></li>
+      <li><h3>You take the mouse</h3><p>Drag, resize, repaint a mask, change a blend mode. Same file, same tools.</p></li>
+    </ol>
+    <img class="shot" src="pedit-editor.webp" alt="The pedit editor: canvas, tools and a layer panel with Fox, Title, Circle and Background layers" width="1600" height="900" loading="lazy">
+  </div></section>
+
+  <section class="w">
+    <h2>What is inside</h2>
+    <dl>
+      <dt>Layers and masks</dt><dd>Groups, clipping masks, painted masks, adjustment layers, 27 blend modes, 33 filters and layer styles.</dd>
+      <dt>Remove things</dt><dd>Background removal, object removal and a healing brush that run on your computer.</dd>
+      <dt>Generate things</dt><dd>Generative fill, outpainting, image-to-image, text-to-image and upscaling, with ComfyUI on your GPU or your own OpenAI, Gemini, Stability AI, Replicate or OpenRouter key.</dd>
+      <dt>Pixel art</dt><dd>Sprites kept as text, one character per cell, so an agent can read back exactly what it drew.</dd>
+      <dt>Free images</dt><dd>Search openly licensed photos on Openverse and Wikimedia Commons; the license and author stay with the layer.</dd>
+      <dt>83 MCP tools</dt><dd>The same operations as the buttons, for any Model Context Protocol client.</dd>
+    </dl>
+  </section>
+
+  <section class="blue" id="install"><div class="w">
+    <h2>Install</h2>
+    <div class="cmds">
+      <div><h3>Editor in your browser</h3><p>With <a href="https://docs.astral.sh/uv/">uv</a> installed:</p><pre tabindex="0">uv tool install "pedit-mcp[ai]"
+pedit ui</pre></div>
+      <div><h3>Claude Code</h3><p>One line, nothing else to configure:</p><pre tabindex="0">claude mcp add pedit -- uvx pedit-mcp</pre></div>
+      <div><h3>Codex</h3><pre tabindex="0">codex mcp add pedit -- uvx pedit-mcp</pre></div>
+      <div><h3>Cursor and Claude Desktop</h3><pre tabindex="0">{ "mcpServers": { "pedit": {
+  "command": "uvx", "args": ["pedit-mcp"] } } }</pre></div>
+    </div>
+  </div></section>
+
+  <section class="w" id="faq">
+    <h2>Questions</h2>
+    <div class="faq">
+      <details open><summary>Is pedit a free alternative to Photoshop or GIMP?</summary><p>It is a free, MIT-licensed layered editor with the core of both: layers, masks, adjustment layers, blend modes, filters, brush, clone stamp, text and shapes. It has no CMYK, 16-bit or PSD support yet. Its focus is editing that you and an AI agent can both drive.</p></details>
+      <details><summary>How do I edit images with Claude Code?</summary><p>Run <code>claude mcp add pedit -- uvx pedit-mcp</code>, then ask in plain words: “open photo.jpg, remove the background and export a PNG”. Claude gets 83 editing tools and looks at the rendered result before it says it is done.</p></details>
+      <details><summary>Do I need a GPU?</summary><p>No. Editing, background removal and object removal run on the CPU. For generative fill and image generation, use a GPU with ComfyUI or paste an API key.</p></details>
+      <details><summary>Are my photos uploaded?</summary><p>The editor and its engine run on your computer. Images leave it only when something you chose needs them: an online AI model, or an assistant that runs in the cloud and looks at a preview.</p></details>
+    </div>
+  </section>
+</main>
+
+<footer class="dark"><div class="w">
+  <p>pedit is MIT-licensed, made by <a href="https://metiu.xyz/">Metiu</a>. Same idea for video: <a href="https://github.com/metiutek/editorvideo-ai">vedit</a>. For music: <a href="https://metiutek.github.io/editormusic-ai/">medit</a>.</p>
+  <p>Fox photo: <a href="https://www.rawpixel.com/image/6061306/free-public-domain-cc0-photo">rawpixel, CC0</a>. Title font: Anton, <a href="fonts/Anton-OFL.txt">OFL</a>.</p>
+</div></footer>
+<script>
+  // chi preferisce meno movimento fa partire il video da se'
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { const v = document.querySelector('video'); v.autoplay = false; v.pause() }
+</script>
+</body>
+</html>

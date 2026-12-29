@@ -1,4 +1,4 @@
-<p align="center"><img src="frontend/public/logo.svg" alt="logo pedit" width="96"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/frontend/public/logo.svg" alt="logo pedit" width="96"/></p>
 
 <h1 align="center">pedit — editor di immagini open source con IA, da guidare a parole (MCP)</h1>
 
@@ -9,13 +9,16 @@
   in locale o con la tua API key di OpenAI, Gemini, Stability AI, Replicate o OpenRouter.
 </p>
 
-<p align="center"><img src="docs/promo.gif" alt="pedit promo: un agente IA modifica un'immagine via MCP" width="720"/></p>
+<p align="center">
+  <a href="https://metiutek.github.io/editorimage-ai/"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/docs/promo.gif" alt="Demo di pedit: la foto di una volpe diventa un poster con una frase — scontorno, sfondo, forma, titolo dietro al soggetto, revisione, poi una correzione a mano col mouse e Ctrl+Z" width="820"/></a>
+</p>
 
-Dici cosa vuoi a parole — *"togli lo sfondo, allunga il cielo, rendila piu' calda"* — e lavora sui
-livelli veri mentre guardi; puoi riprendere il mouse e correggere qualunque cosa in qualunque momento.
+Hai una foto e ti serve un poster. A mano sono venti minuti di tracciati. Con pedit lo dici a parole —
+*"scontorna la volpe, sfondo blu, cerchio rosa, un titolo enorme dietro"* — e lavora sui livelli veri
+mentre guardi; puoi riprendere il mouse e correggere qualunque cosa in qualunque momento.
 Funziona con **Claude Code, Cursor, Codex, VS Code** e qualunque client [Model Context Protocol](https://modelcontextprotocol.io).
 
-> 🇬🇧 English: [README.md](README.md) · Progetto gemello per il video: [editorvideo-ai (vedit)](https://github.com/metiutek/editorvideo-ai)
+> 🇬🇧 English: [README.md](https://github.com/metiutek/editorimage-ai/blob/main/README.md) · Sito: [metiutek.github.io/editorimage-ai](https://metiutek.github.io/editorimage-ai/) · Progetto gemello per il video: [editorvideo-ai (vedit)](https://github.com/metiutek/editorvideo-ai)
 
 ## Installazione — 3 passi
 
@@ -63,6 +66,18 @@ e i livelli compaiono nel pannello uno alla volta. Ombra sbagliata? Clic sul liv
 livello di regolazione, lo scontorno IA e' una *maschera*, la rimozione di un oggetto e' una
 *toppa su un livello nuovo*. La foto non viene mai riscritta, e ogni passo si annulla con Ctrl+Z.
 
+## Cosa puoi chiedere
+
+| Dici | Cosa succede |
+|---|---|
+| *"Togli lo sfondo e mettila su un azzurro morbido"* | scontorno IA come maschera modificabile, con un livello di riempimento sotto |
+| *"Togli il cestino da questa foto"* | rimozione dell'oggetto su un livello toppa nuovo; la foto non si tocca |
+| *"Falla in 16:9, allunga il cielo"* | espansione generativa (outpainting) con ComfyUI o la tua API key |
+| *"Scaldala e correggi l'esposizione"* | misura con `analyze_image`, corregge con livelli di regolazione |
+| *"Metti il titolo dietro al soggetto"* | un livello di testo fra lo sfondo e lo scontorno |
+| *"Ora una storia Instagram e un banner"* | stessi livelli, tele di altre misure |
+| *"Disegna un fungo in pixel art 16×16"* | un livello pixel, cella per cella, che si ricolora cambiando la tavolozza |
+
 ## Cosa lo fa funzionare
 
 | | |
@@ -84,8 +99,23 @@ lavora sul documento che vedi nel browser, dal vivo.
 
 ```bash
 claude mcp add --transport http pedit-live http://127.0.0.1:8770/mcp/
-claude mcp add pedit -- uvx pedit-mcp
 ```
+
+### Con Claude Code, Cursor, Codex o VS Code
+
+Il server stdio e' per gli agenti che partono senza interfaccia. Serve solo [uv](https://docs.astral.sh/uv/):
+
+```bash
+claude mcp add pedit -- uvx pedit-mcp     # Claude Code
+codex mcp add pedit -- uvx pedit-mcp      # Codex
+```
+
+**Cursor** (`~/.cursor/mcp.json`) e **Claude Desktop** (`claude_desktop_config.json`):
+`{ "mcpServers": { "pedit": { "command": "uvx", "args": ["pedit-mcp"] } } }`
+
+**VS Code** (`.vscode/mcp.json`): `{ "servers": { "pedit": { "command": "uvx", "args": ["pedit-mcp"] } } }`
+
+Per lo scontorno in locale usa `uvx --from "pedit-mcp[ai]" pedit-mcp` al posto di `uvx pedit-mcp`.
 
 Flusso tipico: `project_create / project_open(foto) → [search_images →] add_image / add_text → analyze_image →
 auto_enhance / add_adjustment → apply_look → remove_background / set_mask / inpaint → preview →
@@ -129,6 +159,8 @@ visibile, e la tavolozza nelle proprieta' ricolora il disegno.
 
 ## L'interfaccia
 
+<p align="center"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/docs/pedit-editor.webp" alt="Editor web di pedit: tela con un poster a livelli, pannello dei livelli, trasformazioni e fusione" width="820"/></p>
+
 - **A mano:** trascini un livello e si muove dal vivo, agganciandosi a bordi e centri (Ctrl: senza
   aggancio, Maiusc: dritto, Alt: trascina una copia). Otto maniglie ridimensionano, quella tonda
   ruota. Maiusc+clic, o un riquadro tirato sul vuoto, seleziona piu' livelli da spostare insieme.
@@ -169,11 +201,13 @@ pytest
 cd frontend && npm run build && npm test
 ```
 
-Codice e commenti in italiano; cio' che legge l'utente in inglese. Leggi [AGENTS.md](AGENTS.md).
+Codice e commenti in italiano; cio' che legge l'utente in inglese. Leggi [AGENTS.md](https://github.com/metiutek/editorimage-ai/blob/main/AGENTS.md).
 
 ## Licenza
 
-MIT — vedi [LICENSE](LICENSE).
+MIT — vedi [LICENSE](https://github.com/metiutek/editorimage-ai/blob/main/LICENSE).
+
+Foto della volpe nella demo: pubblico dominio (CC0), da [rawpixel](https://www.rawpixel.com/image/6061306/free-public-domain-cc0-photo).
 
 ---
 

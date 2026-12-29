@@ -1,4 +1,4 @@
-<p align="center"><img src="frontend/public/logo.svg" alt="pedit logo" width="96"/></p>
+<p align="center"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/frontend/public/logo.svg" alt="pedit logo" width="96"/></p>
 
 <h1 align="center">pedit — open-source AI image editor you can drive with words (MCP)</h1>
 
@@ -10,6 +10,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/metiutek/editorimage-ai/actions/workflows/ci.yml"><img src="https://github.com/metiutek/editorimage-ai/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://pypi.org/project/pedit-mcp/"><img src="https://img.shields.io/pypi/v/pedit-mcp.svg?style=flat-square" alt="pedit-mcp on PyPI"/></a>
   <img src="https://img.shields.io/badge/MCP%20tools-83-blueviolet?style=flat-square" alt="83 MCP tools"/>
   <a href="https://glama.ai/mcp/servers/metiutek/editorimage-ai"><img src="https://glama.ai/mcp/servers/metiutek/editorimage-ai/badges/score.svg" alt="pedit MCP server on Glama"/></a>
   <img src="https://img.shields.io/badge/AI-local%20or%20your%20API%20key-brightgreen?style=flat-square" alt="Local AI or your own API key"/>
@@ -17,13 +19,25 @@
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license"/>
 </p>
 
-<p align="center"><img src="docs/promo.gif" alt="pedit promo: an AI agent edits an image through MCP" width="720"/></p>
+<p align="center">
+  <a href="https://metiutek.github.io/editorimage-ai/"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/docs/promo.gif" alt="pedit demo: a photo of a fox becomes a poster from one sentence — background removal, fill, shape, title behind the subject, self-review, then a manual fix with the mouse and Ctrl+Z" width="820"/></a>
+</p>
 
-You say what you want in plain words — *"remove the background, extend the sky, make it warmer"* — and
-it works on real layers while you watch. Grab the mouse and fix anything at any point. Works with
+<p align="center">
+  <a href="#install--3-steps"><b>Install</b></a> ·
+  <a href="#use-it-with-claude-code-cursor-codex-or-vs-code"><b>Claude Code, Cursor, Codex, VS Code</b></a> ·
+  <a href="#what-you-can-ask-for"><b>Examples</b></a> ·
+  <a href="#the-web-interface"><b>Editor</b></a> ·
+  <a href="#faq"><b>FAQ</b></a> ·
+  <a href="https://metiutek.github.io/editorimage-ai/"><b>Website</b></a>
+</p>
+
+You have a photo and need a poster. By hand that is twenty minutes with the pen tool. With pedit you
+say it in plain words — *"cut out the fox, blue background, pink circle, a huge title behind it"* —
+and it works on real layers while you watch. Grab the mouse and fix anything at any point. Works with
 **Claude Code, Cursor, Codex, VS Code** and any [Model Context Protocol](https://modelcontextprotocol.io) client.
 
-> 🇮🇹 Italiano: [README.it.md](README.it.md) · Sister project for video: [editorvideo-ai (vedit)](https://github.com/metiutek/editorvideo-ai)
+> 🇮🇹 Italiano: [README.it.md](https://github.com/metiutek/editorimage-ai/blob/main/README.it.md) · Sister project for video: [editorvideo-ai (vedit)](https://github.com/metiutek/editorvideo-ai)
 
 ## Install — 3 steps
 
@@ -71,6 +85,18 @@ and the layers appear in the panel, one by one. Wrong shadow? Click the layer an
 layer, the AI cut-out is a *mask*, an object removal is a *patch on a new layer*. Your photo is
 never rewritten, and every step undoes with Ctrl+Z.
 
+## What you can ask for
+
+| Say | What happens |
+|---|---|
+| *"Remove the background and put it on soft blue"* | AI background removal as an editable mask, a fill layer under it |
+| *"Take the trash can out of this photo"* | object removal on a new patch layer; the photo is untouched |
+| *"Make it 16:9, extend the sky"* | generative expand (outpainting) with ComfyUI or your API key |
+| *"Warm it up and fix the exposure"* | measured with `analyze_image`, corrected with adjustment layers |
+| *"Add the title behind the subject"* | a text layer between the background and the cut-out |
+| *"Now an Instagram story and a banner"* | same layers, new canvas sizes |
+| *"Draw a 16×16 pixel-art mushroom"* | a pixel layer, cell by cell, recolored by swapping its palette |
+
 ## What makes it work
 
 | | |
@@ -94,14 +120,36 @@ there works on the document open in your browser, live:
 claude mcp add --transport http pedit-live http://127.0.0.1:8770/mcp/
 ```
 
-Or the classic stdio server, for agents that start without a UI (`open_ui` opens the editor on
-the agent's document later):
+### Use it with Claude Code, Cursor, Codex or VS Code
+
+The stdio server is for agents that start without a UI (`open_ui` opens the editor on the agent's
+document later). It needs only [uv](https://docs.astral.sh/uv/):
+
+**Claude Code**
 
 ```bash
 claude mcp add pedit -- uvx pedit-mcp
 ```
 
-Same JSON for Cursor, Codex, VS Code: `{ "mcpServers": { "pedit": { "command": "pedit-mcp" } } }`.
+**Codex**
+
+```bash
+codex mcp add pedit -- uvx pedit-mcp
+```
+
+**Cursor** (`~/.cursor/mcp.json`) and **Claude Desktop** (`claude_desktop_config.json`)
+
+```json
+{ "mcpServers": { "pedit": { "command": "uvx", "args": ["pedit-mcp"] } } }
+```
+
+**VS Code** (`.vscode/mcp.json`)
+
+```json
+{ "servers": { "pedit": { "command": "uvx", "args": ["pedit-mcp"] } } }
+```
+
+For local background removal use `uvx --from "pedit-mcp[ai]" pedit-mcp` instead of `uvx pedit-mcp`.
 
 Typical flow:
 
@@ -154,18 +202,7 @@ palette in the properties recolors the art.
 
 ## The web interface
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ New · Open · Save · ↶↷ · Import · Web · Generate · Auto enhance · …  │
-│ tool options (brush size, text, selection actions…)                  │
-├────┬──────────────────────────────────────────┬──────────────────────┤
-│ ✥  │                                          │ Layers | Looks | AI  │
-│ ⬚  │              canvas                      │  layer stack         │
-│ ◯  │      (server-rendered, exact)            │  properties, mask,   │
-│ ✂  │                                          │  effects, AI buttons │
-│ ✎  │                                          │                      │
-└────┴──────────────────────────────────────────┴──────────────────────┘
-```
+<p align="center"><img src="https://raw.githubusercontent.com/metiutek/editorimage-ai/main/docs/pedit-editor.webp" alt="pedit web editor: canvas with a layered poster, layer panel with image, text, shape and fill layers, transform and blend settings" width="820"/></p>
 
 - **Tools:** move/resize (V), rectangle (M) and ellipse (L) selection, crop (C), brush (B),
   eraser (E), clone stamp (S, Alt+click the source, *Heal* for the healing brush), spot healing
@@ -227,6 +264,16 @@ pedit effects -v | pedit looks | pedit doctor | pedit ui
 
 ## FAQ
 
+**How do I edit images with Claude Code?**
+Run `claude mcp add pedit -- uvx pedit-mcp`, then ask in plain words: *"open photo.jpg, remove the
+background and export a PNG"*. Claude gets 83 editing tools, looks at the rendered result and fixes
+what is wrong before telling you it is done.
+
+**Is it free? Does it run offline?**
+Free and MIT-licensed, with no account and no watermark. Layers, masks, filters, text, object removal
+and background removal run on your computer; the background-removal model is downloaded once. Only
+online AI models and the web tools need a connection.
+
 **Is pedit a free alternative to Photoshop or GIMP?**
 It is a free, MIT-licensed layered raster editor with the core of both: layers and layer groups,
 masks, clipping masks, adjustment layers, 27 blend modes, filters, layer styles, brush, clone stamp,
@@ -277,7 +324,7 @@ Add an operation there first, then expose it.
 ## Tests
 
 ```bash
-pytest                         # ~235 tests, ~30 s, no network, no models
+pytest                         # ~280 tests, ~50 s, no network, no models
 cd frontend && npm run build && npm test
 ```
 
@@ -289,11 +336,13 @@ python scripts/setup.py --venv        # deps, UI build, MCP registration, doctor
 ```
 
 Code and comments are in Italian (project convention); everything a user reads is in English.
-See [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+See [AGENTS.md](https://github.com/metiutek/editorimage-ai/blob/main/AGENTS.md) and [CONTRIBUTING.md](https://github.com/metiutek/editorimage-ai/blob/main/CONTRIBUTING.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/metiutek/editorimage-ai/blob/main/LICENSE).
+
+Fox photo in the demo: public domain (CC0), from [rawpixel](https://www.rawpixel.com/image/6061306/free-public-domain-cc0-photo).
 
 ---
 
