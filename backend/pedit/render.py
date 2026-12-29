@@ -273,10 +273,12 @@ def _text_image(layer: Layer, k: float) -> tuple[Image.Image, tuple[float, float
     spacing = max(0, int(round((st.line_spacing - 1.0) * st.size * k)))
     box = tmp.multiline_textbbox((0, 0), testo, font=font, spacing=spacing, align=st.align,
                                  stroke_width=stroke)
-    w, h = max(1, box[2] - box[0]), max(1, box[3] - box[1])
+    # con piu' righe centrate il riquadro cade su mezzi pixel: si allarga ai pixel interi
+    x0, y0 = math.floor(box[0]), math.floor(box[1])
+    w, h = max(1, math.ceil(box[2]) - x0), max(1, math.ceil(box[3]) - y0)
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.multiline_text((-box[0], -box[1]), testo, font=font, fill=fx.parse_color(st.color),
+    d.multiline_text((-x0, -y0), testo, font=font, fill=fx.parse_color(st.color),
                      spacing=spacing, align=st.align, stroke_width=stroke,
                      stroke_fill=fx.parse_color(st.stroke_color))
     return img, (w / k, h / k)

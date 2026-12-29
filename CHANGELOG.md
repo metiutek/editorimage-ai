@@ -4,7 +4,16 @@ Le voci più recenti stanno in cima.
 
 ## Non ancora rilasciato
 
+### Documentazione
+- **Nuovo promo** (`docs/promo.gif`): livelli, varianti e interfaccia sono render e catture veri di pedit.
+- **Pagina del progetto** in `docs/` (GitHub Pages), con dati strutturati, `llms.txt` e sitemap.
+- README: esempi di richieste, configurazione per Claude Code, Codex, Cursor, Claude Desktop e VS Code
+  (che usano formati diversi), indirizzi assoluti cosi' immagini e link funzionano anche su PyPI.
+
 ### Corretto
+- **Scontorno rotto nelle installazioni nuove** di `pedit-mcp[ai]`: arrivava una beta di `numba`
+  incompatibile con il `numpy` piu' recente. L'extra `ai` ora chiede `numba>=0.65`.
+- Un testo centrato su piu' righe faceva cadere il render.
 - **File browser su Windows con un disco illeggibile** (#1): un'unita' con un file system
   che Windows non riconosce (WinError 1005) faceva rispondere 500 a `/api/browse` fino a Python 3.13.
   Le unita' si controllano con `os.path.exists`, che in quel caso risponde False.

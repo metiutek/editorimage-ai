@@ -23,6 +23,19 @@ def test_every_effect_renders(name):
     assert render.render(p).size == (40, 30)
 
 
+@pytest.mark.parametrize("align", ["left", "center", "right"])
+def test_multiline_text_every_align(align):
+    # centrando, Pillow da' un riquadro con mezzi pixel: qui il render cadeva
+    p = Project(width=300, height=160, background="#000000")
+    p.layers.append(Layer(id="T", type="text", x=10, y=10, text="i\nwide line",
+                          style=TextStyle(size=41, color="#ffffff", align=align)))
+    a = np.asarray(render.render(p).convert("L"))
+    colonne = np.nonzero(a[:52].max(0) > 128)[0]          # la prima riga: solo la "i"
+    larga = np.nonzero(a[60:].max(0) > 128)[0]
+    centro = (colonne.mean() - larga.min()) / (larga.max() - larga.min())
+    assert {"left": centro < 0.2, "center": 0.4 < centro < 0.6, "right": centro > 0.8}[align]
+
+
 def _mean(img):
     return np.asarray(img.convert("RGB"), np.float32).reshape(-1, 3).mean(0)
 

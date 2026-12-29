@@ -5,13 +5,14 @@
 # Il modulo Python importabile resta `pedit`.
 name = "pedit-mcp"
 version = "0.1.0"
-description = "Open-source AI image editor and MCP server: layers, masks, generative fill, image-to-image, background removal. A Photoshop/GIMP alternative an AI agent can drive, local or with your OpenAI, Gemini or Stability API key."
+description = "Free open-source AI photo editor and MCP server: layers, masks, background removal, generative fill, pixel art. A Photoshop/GIMP alternative that Claude Code, Cursor or Codex can drive, local or with your own API key."
 readme = "README.md"
 requires-python = ">=3.10"
 keywords = [
     "image", "image-editing", "image-editor", "photo-editor", "ai-image-editor", "photoshop-alternative",
     "gimp-alternative", "photoshop", "gimp", "layers", "mcp", "mcp-server", "model-context-protocol",
-    "ai-agent", "agentic-ai", "claude", "claude-code", "cursor", "background-removal", "inpainting",
+    "ai-agent", "agentic-ai", "claude", "claude-code", "cursor", "codex",
+    "ai-photo-editor", "remove-background", "object-removal", "pixel-art", "background-removal", "inpainting",
     "outpainting", "generative-fill", "image-to-image", "text-to-image", "image-to-text", "upscaling",
     "comfyui", "stable-diffusion", "flux", "openai", "gpt-image", "gemini", "stability-ai", "replicate",
 ]
@@ -55,11 +56,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/metiutek/editorimage-ai"
+Homepage = "https://metiutek.github.io/editorimage-ai/"
 Source = "https://github.com/metiutek/editorimage-ai"
 Issues = "https://github.com/metiutek/editorimage-ai/issues"
 Documentation = "https://github.com/metiutek/editorimage-ai#readme"
-Changelog = "https://github.com/metiutek/editorimage-ai/commits/main"
+Changelog = "https://github.com/metiutek/editorimage-ai/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "httpx>=0.27"]
@@ -69,7 +70,9 @@ chat = ["anthropic>=0.40"]
 # IA locale: scontorno (rembg, modelli onnx scaricati al primo uso) e
 # riempimento classico (OpenCV). Senza, remove_background/select_subject
 # dicono cosa installare e inpaint ripiega sulla diffusione in numpy.
-ai = ["rembg>=2.0.50", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
+# numba non lo usiamo noi (arriva con rembg): senza un minimo l'installazione
+# ripiega su una beta senza limite su numpy, e rembg non si importa.
+ai = ["rembg>=2.0.50", "onnxruntime>=1.17", "opencv-python-headless>=4.8", "numba>=0.65"]
 
 [project.scripts]
 pedit = "pedit.cli:main"
