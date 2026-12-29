@@ -2,7 +2,7 @@
 
 Le voci più recenti stanno in cima.
 
-## Non ancora rilasciato
+## 0.1.1 — 2026-12-29
 
 ### Documentazione
 - **Nuovo promo** (`docs/promo.gif`): livelli, varianti e interfaccia sono render e catture veri di pedit.

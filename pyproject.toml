@@ -4,7 +4,7 @@
 # --from, ed e' la riga che si incolla nella configurazione di qualunque client.
 # Il modulo Python importabile resta `pedit`.
 name = "pedit-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Free open-source AI photo editor and MCP server: layers, masks, background removal, generative fill, pixel art. A Photoshop/GIMP alternative that Claude Code, Cursor or Codex can drive, local or with your own API key."
 readme = "README.md"
 requires-python = ">=3.10"
